@@ -58,9 +58,11 @@ type model struct {
 	version     string
 	nick        string // console identity for send/ack
 
-	snap       Snapshot       // latest raw snapshot (current presence + on-disk msgs)
-	transcript []Message      // accumulated, deduped, chronological
-	seen       map[string]int // msg id -> index in transcript
+	snap       Snapshot        // latest raw snapshot (current presence + on-disk msgs)
+	transcript []Message       // accumulated, deduped, chronological
+	seen       map[string]int  // msg id -> index in transcript
+	evicted    map[string]bool // ids trimmed off the transcript but still on disk
+	loader     *Loader         // shared by every copy of the model; Load caches through it
 	targets    []target
 	selected   int
 	rosterTop  int             // first visible roster row
@@ -90,6 +92,8 @@ func newModel(relay, repo string, readGit bool, interval time.Duration, version,
 		relay: relay, repo: repo, readGit: readGit, interval: interval,
 		version: version, nick: nick, follow: true, input: ti,
 		seen:    map[string]int{},
+		evicted: map[string]bool{},
+		loader:  NewLoader(),
 		offline: map[string]bool{},
 		targets: []target{{kind: targetAll, label: "all traffic"}},
 	}
@@ -98,7 +102,8 @@ func newModel(relay, repo string, readGit bool, interval time.Duration, version,
 func (m model) Init() tea.Cmd { return tea.Batch(m.load(), m.tick()) }
 
 func (m model) load() tea.Cmd {
-	return func() tea.Msg { return snapshotMsg(Load(m.relay, m.repo, m.readGit)) }
+	l := m.loader
+	return func() tea.Msg { return snapshotMsg(l.Load(m.relay, m.repo, m.readGit)) }
 }
 
 func (m model) tick() tea.Cmd {
@@ -187,6 +192,12 @@ func (m *model) accumulate(msgs []Message) {
 			m.transcript[i] = nm
 			continue
 		}
+		// An evicted id was trimmed for being too old. Re-adding it would make
+		// every poll of a relay holding more than maxTranscript messages re-add,
+		// re-sort and re-trim all of them.
+		if m.evicted[nm.ID] {
+			continue
+		}
 		m.seen[nm.ID] = len(m.transcript)
 		m.transcript = append(m.transcript, nm)
 		added = true
@@ -200,13 +211,40 @@ func (m *model) accumulate(msgs []Message) {
 		}
 		return m.transcript[i].ID < m.transcript[j].ID
 	})
-	if len(m.transcript) > maxTranscript {
-		m.transcript = m.transcript[len(m.transcript)-maxTranscript:]
-	}
+	m.trim()
+	m.pruneEvicted(msgs)
 	m.seen = make(map[string]int, len(m.transcript))
 	for i, mm := range m.transcript {
 		m.seen[mm.ID] = i
 	}
+}
+
+// trim drops the oldest messages past maxTranscript and remembers their ids.
+func (m *model) trim() {
+	cut := len(m.transcript) - maxTranscript
+	if cut <= 0 {
+		return
+	}
+	for _, old := range m.transcript[:cut] {
+		m.evicted[old.ID] = true
+	}
+	m.transcript = m.transcript[cut:]
+}
+
+// pruneEvicted forgets evicted ids that are no longer on disk: they can't come
+// back, so remembering them would only grow the set for the life of the TUI.
+// Rebuilt only once it has doubled, so the cost is amortized across polls.
+func (m *model) pruneEvicted(onDisk []Message) {
+	if len(m.evicted) <= 2*len(onDisk)+64 {
+		return
+	}
+	keep := make(map[string]bool, len(onDisk))
+	for _, nm := range onDisk {
+		if m.evicted[nm.ID] {
+			keep[nm.ID] = true
+		}
+	}
+	m.evicted = keep
 }
 
 // rebuildTargets recomputes the sidebar from current presence + the transcript:

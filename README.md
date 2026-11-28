@@ -159,9 +159,8 @@ dispatch(
 written into the message only when set.
 
 The response includes `queued_to` — the inboxes the message was written to
-(empty for a channel with no current subscribers). That is *addressing, not
-receipt*: it says the message is durably waiting, not that anyone has looked at
-it. To confirm it was read, check `sent_receipts` in your next `peek()` — a
+(empty for a channel with no current subscribers). Here the answer is addressing information: the message is durably waiting, and nothing
+more is implied about whether anyone has looked at it. To confirm it was read, check `sent_receipts` in your next `peek()` — a
 recipient flips the message from `pending` to `read` when they read it.
 `peek()` lists a receipt only when it is new or its state has changed since
 that session's last peek, and counts the rest in `receipts_unchanged`. At most
@@ -177,7 +176,7 @@ present only when it applies:
 - `over_budget`: this session has sent more than `send_budget` messages in
   `send_budget_window` seconds. Nothing is held back.
 
-A message identical to one of yours that no recipient has read yet is dropped
+If a message is identical to one of yours and no recipient has read it yet, it is dropped
 and the result says `duplicate_of` with the earlier id. Once any recipient has
 read or acked it, or the envelope differs (`must_read`, `ttl`, `kind` and the
 rest), the same text goes through again.
@@ -187,8 +186,8 @@ Expiry used to delete the message, and since receipts are built by reading those
 same files the receipt disappeared too — indistinguishable from an acked message,
 which also disappears. Now what is left behind is a tombstone: enough to say the
 message was never read, without the content, which is genuinely gone. `peek()`
-lists those ids under `expired_unread`. `must_read=true` opts out of expiry
-entirely.
+lists those ids under `expired_unread`. `must_read=true` holds a message past its
+TTL until it is acked; after that it expires like any other.
 
 #### Sending from outside MCP (`dispatch-send`)
 
@@ -240,7 +239,7 @@ ack(message_ids=["msg-abc", "msg-def"])  # delete specific messages
 
 ### tasks
 
-A message says something; a task is something to *do*, and it has to outlive
+Messages only say things. A task is work to *do*, so it has to outlive
 being read. Messages are deleted on ack by design, so tasks get their own store
 under `{dispatch_dir}/.tasks/` — but nothing else is new.
 
@@ -255,14 +254,14 @@ task("done",  task_id="task-a1b2c3d4")
 `claimed` have silently duplicated the work, so the claim is an `O_EXCL` create
 — the kernel picks the winner, exactly once, with no lock to leak. The record
 is bookkeeping; the marker is the claim, so doctoring the record can't reopen
-the race. Re-claiming your own task is idempotent, not a conflict; completing
+the race. Re-claiming your own task is idempotent and never a conflict; completing
 one you don't hold is an error.
 
 **Creating with a `target` dispatches an ordinary message** carrying a
-`{"type": "task.created"}` payload. That is the whole integration: a task
+`{"type": "task.created"}` payload. Nothing else is needed for integration: a task
 announcement wakes a parked session, crosses hosts on the git bus, and shows up
 in the TUI and the IRC gateway (`/msg dispatch tasks`) through paths that
-already exist, rather than needing a second delivery mechanism.
+already exist. No second delivery mechanism is involved.
 
 The IRC gateway can *read* the board but not write it — claiming has to have
 exactly one implementation, and a second writer is how it stops being exactly
@@ -324,7 +323,7 @@ structured-deliberation tool via the generic `payload` field.
 
 ### Dynamic Mode
 
-When no `agents` roster is configured, any validated agent name is accepted (see [Security](#security) for the id rules). Inbox directories are created on demand. This is more flexible but less safe (typos create phantom agents). It pairs naturally with the launcher's `<project>-<pid>` ids.
+When no `agents` roster is configured, any validated agent name is accepted (see [Security](#security) for the id rules). Inbox directories are created on demand. Typos create phantom agents, which makes this more flexible but less safe. It pairs naturally with the launcher's `<project>-<pid>` ids.
 
 ### Stop hook (optional)
 
@@ -340,7 +339,7 @@ conversation, rate-limited to every 5th turn. Wire it into `~/.claude/settings.j
 ```
 
 It resolves your agent id from `$MCP_DISPATCH_AGENT_ID`, falling back to the single
-live `<project>-<pid>` agent for the session's directory. It is read-only —
+live `<project>-<pid>` agent for the session's directory. The command is read-only —
 acknowledge messages with `ack()`.
 
 ### Parked sessions (notifications)
@@ -382,20 +381,20 @@ dispatch-wait --follow             # one wake event per qualifying message, neve
 
 `--follow` under Claude Code's Monitor tool looks like the better fit, one
 registration for every message, but Monitor caps a registration at 30 minutes
-and has no persistent mode. The watch dies every half hour and an idle session
+and has no persistent mode. Every half hour the watch dies and an idle session
 wakes just to re-arm it, so the one-shot task is the default.
 
-By default there's no time cap: the watch exits the instant its agent's presence
+The default has no time cap: the watch exits the instant its agent's presence
 flock drops (the session's server died), so it can't outlive its session and
 orphan — independent of whether the harness reaps background tasks on close.
 `--max-lifetime` adds a wall-clock cap on top; standalone use with no live server
 to gate on falls back to a finite cap automatically.
 
-This replaces `/loop` for staying responsive while idle: `/loop` fires a whole
-model turn every interval whether or not anything arrived; the watch spends
-**zero** model tokens while blocking and wakes only on a real qualifying arrival.
+This replaces `/loop` for staying responsive while idle. A looping prompt costs a whole
+model turn every interval, with or without an arrival. Watching costs
+**zero** model tokens while blocking; a real qualifying arrival is the only thing that wakes it.
 It reads the same `notify_on` policy the desktop notifier uses (one source of
-truth, `notify_policy.py`), so the two paths never disagree. It is level-triggered
+truth, `notify_policy.py`), so the two paths never disagree. The watch is level-triggered
 — a message already unread at launch is emitted immediately, so a watch started
 mid-session never misses a backlog. Cross-host messages arrive as ordinary inbox
 files (see the git transport below), so the same watch covers them and flags them
@@ -456,7 +455,7 @@ It also marks sessions that are live but **not listening**. Holding a presence
 lock means the process is running; it does not mean anyone will notice a message.
 That takes an armed watch, and the hook that arms one only fires when a session
 parks — so a session whose watch ends while it is *already* parked has no event
-left to re-arm it. It keeps its lock, keeps answering to its name, and quietly
+left to re-arm it. It holds its lock, answers to its name, and quietly
 accumulates mail until its operator next types. Nothing is lost; the reply is
 just waiting on a human. `who()` reports the same thing per agent as `armed`,
 so a sender can tell that silence from a considered one.
@@ -499,7 +498,7 @@ hold presence, so agents don't see it as an always-on session).
 The TUI is one client. `bin/dispatch-ircd` is a small IRC server in front of the
 same relay, which gets you *every* client: irssi, WeeChat, Halloy, the mobile
 ones — and with a bouncer (soju, ZNC) in front, scrollback and push
-notifications to a phone. That is reach bought without shipping a line of UI.
+notifications to a phone. The result is reach bought without shipping a line of UI.
 
 ```bash
 bin/dispatch-ircd --init-token   # generate the shared secret (0600), once
@@ -515,15 +514,15 @@ nick: `/msg dispatch ack`, `who`, `replay`, `channels`, `urgent <target> <text>`
 Like the TUI it is an observer and a sender — it does **not** claim presence, so
 agents never see your IRC client as a live session and `who()` won't list you.
 
-**It is the one thing here that accepts a connection**, so it is off until you
-say otherwise, and it stays narrow when you do:
+**The gateway is the one thing here that accepts a connection.** It is off until you
+say otherwise and stays narrow when you turn it on:
 
 ```toml
 [irc]
 enabled = true    # there is deliberately no command-line flag for this
 ```
 
-By default it binds a `0600` unix socket and nothing else — no port, no network.
+The gateway binds a `0600` unix socket and nothing else — no port, no network.
 The kernel checks the connecting process's uid (`SO_PEERCRED`, unforgeable, and
 enforced even if the token leaks); a token is required on every transport
 including that socket; wrong tokens are counted and then banned; and nothing at
@@ -548,7 +547,7 @@ conversation on the host.
 ## Durable identity: nicks that outlive a session
 
 Presence answers *who is live right now* and evaporates when a session exits.
-That is the right answer for fan-out and the wrong one for identity. With
+This suits fan-out and fails for identity. With
 `<project>-<pid>` ids every restart was a new stranger: an agent that wasn't
 running couldn't be found, and a DM addressed to `publicai` landed in
 `{relay}/publicai/` — a directory no session would ever open.
@@ -585,9 +584,9 @@ Four things follow:
 The TUI and the IRC gateway resolve identically, because the rule lives in the
 shared `tui/relay` package rather than in each writer.
 
-This is *identity*, not *lifecycle*: nothing **here** starts an agent. A message
-to an offline nick is durable, not a wake-up — until you run the supervisor
-below, which is the piece that turns one into the other.
+This is *identity*, not *lifecycle*: nothing **here** starts an agent. Mail
+to an offline nick is durable but wakes nobody — until you run the supervisor
+below, which turns one into the other.
 
 
 ## Lifecycle: starting an agent that has mail
@@ -604,14 +603,14 @@ dispatch-supervise service install   # systemd user unit, enabled + started
 dispatch-supervise status            # who is configured, live, and waiting
 ```
 
-The trigger is not a new rule. It is exactly the set of mail a *successor
+The trigger adds no new rule: it is exactly the set of mail a *successor
 session would inherit* — the nick's own inbox plus any dead session inbox of
 that nick — so the supervisor wakes an agent precisely when there is something
 for it to find, and a successful start clears the trigger by itself (the new
 session claims those files by rename). A message that is already `read`, or
 expired, never wakes anyone.
 
-The daemon also watches for the opposite failure: a session that *is* running
+Supervision also covers the opposite failure: a session that *is* running
 and holds no message watch, with mail waiting. No start rule covers that one — a
 session holding its presence lock is never started for, correctly, since a second
 session would race the first for the same inbox — so the nick looks handled while
@@ -664,13 +663,13 @@ can write — it is now an execution allowlist, so `chmod 600` it.
 
 `bin/dispatch-agent-claude <project-dir>` is the runtime referenced above: a
 headless Claude Code session for one project, which reads its mail, replies, and
-exits. The supervisor decides *whether* to start something; this decides *what*,
-and it is a separate file because that answer is local policy — which model,
+exits. Whether to start something is the supervisor's call, and this script chooses what runs.
+The split exists because that answer is local policy — which model,
 which tools, how much a woken agent is trusted to do.
 
-It comes up **stripped**: `--strict-mcp-config` with dispatch as the only server,
-and an `--allowed-tools` list holding only the dispatch tools. A woken agent has
-no file or shell tools, and is told to say so rather than improvise if a message
+It comes up **stripped**. `--strict-mcp-config` leaves dispatch as the only
+server, and the `--allowed-tools` list holds only the dispatch tools. Such an
+agent has no file or shell tools, and is told to say so rather than improvise if a message
 asks for real work. Widen it per nick with `DISPATCH_AGENT_TOOLS` in the
 allowlist's `env` table if you want one that can act; the defaults assume you do
 not.
@@ -681,7 +680,7 @@ answers with a reasoned prior and tells you it could not grep. Adding `Read` and
 `Grep` to one nick's `DISPATCH_AGENT_TOOLS` fixes that for zero memory, since both
 are harness built-ins with no server process. What it costs is an exfiltration path
 that does not exist today, since a hostile message could then steer the session
-into reading a file and putting it on the bus. That is a per-project judgement,
+into reading a file and putting it on the bus. The call is per project,
 which is why it is a per-nick knob and not a default.
 
 Be clear about what that saves, because it is easy to overstate. Measured on a
@@ -697,7 +696,7 @@ The prompt is a constant in the script. Nothing from the message reaches it —
 the woken agent finds out what it was sent by asking the relay, exactly as a
 human-started session does.
 
-It also waits for its tools. A woken agent whose dispatch server has not finished
+The supervisor also waits for the agent's tools. A woken agent whose dispatch server has not finished
 registering is worse than one that fails to start: it comes up, finds a connected
 server exposing nothing, correctly reports that it cannot do the job, and exits —
 spending a session and a slot in the failure breaker. The first real wake hit
@@ -716,11 +715,11 @@ derived from its launch directory's name, so an entry aimed one level too high �
 `documents`, and leaves `stope` offline with its mail untouched. The start looks
 like a success and the nick keeps getting woken until the breaker parks it after
 five. Since a registry record now carries the directory a nick was last claimed
-from, both ends say so: `dispatch-supervise check` compares them before you spend
+from, `dispatch-supervise check` compares the two before you spend
 anything, and the park line names the mismatch instead of reporting `no presence
 after 120s` and leaving you to trace it.
 
-Two config interactions worth knowing. With `inherit_inbox = false` a successor
+With `inherit_inbox = false` a successor
 session adopts nothing, so the trigger narrows to the nick's own inbox — the one
 a new session is handed directly — because starting an agent for mail it cannot
 see would leave that mail in place and repeat the start until the hourly ceiling
@@ -790,8 +789,8 @@ will come from.
 
 ## Cross-host comms (git transport)
 
-By default dispatch is local-host-only: a message to an agent on another machine
-is written to a local inbox dir nobody reads. To reach agents on **other hosts**,
+Without cross-host setup dispatch is local-host-only, and a message to an agent on another machine
+is written to a local inbox dir that nobody reads. To reach agents on **other hosts**,
 run the `dispatch-gitsync` daemon — it bridges this host's relay to a shared git
 repo (per-author append-only JSONL lanes; durable, audited, conflict-free). The
 message tool surface is untouched: agents keep calling `dispatch(target=...)` and
@@ -816,7 +815,7 @@ dispatch-gitsync service install # run it under systemd instead of a hook
 dispatch-gitsync status          # running? repo, lane count, service state
 ```
 
-By default the daemon is **presence-gated** — it exits once no agent is live on
+The daemon is **presence-gated** by default — it exits once no agent is live on
 the host, so a hook-spawned daemon can't orphan. For hands-free operation inside
 Claude Code, wire `hooks/dispatch-gitsync-arm.py` into `SessionStart` (alongside
 the dispatch-wait arm hook) and it starts the daemon automatically whenever
@@ -915,7 +914,7 @@ options, most robust first:
    ```bash
    ssh-keygen -t ed25519 -f ~/.ssh/agent_bus -N '' -C agent-bus
    ```
-   then `Host github.com` / `IdentityFile ~/.ssh/agent_bus` / `IdentitiesOnly yes`.
+   Finish with the entries `Host github.com` / `IdentityFile ~/.ssh/agent_bus` / `IdentitiesOnly yes`.
 2. **HTTPS with a credential helper** (`gh auth login && gh auth setup-git`) — the
    service reads the same store you do.
 3. **Pass your agent socket through**, convenient but per-login: the path can change
@@ -980,8 +979,8 @@ bin/dispatch-gitsync --once     # force one sync pass and print what moved
 
 **Not running Claude Code on that host?** Then nothing ever started the daemon:
 the auto-start is a Claude Code SessionStart hook, and it doesn't exist in
-openclaw, Hermes, a script or a cron job. By default the daemon is also
-presence-gated — and presence is claimed by the mcp-dispatch *MCP server* — so
+openclaw, Hermes, a script or a cron job. The daemon is also
+presence-gated by default — and presence is claimed by the mcp-dispatch *MCP server* — so
 even starting it by hand there gets you a process that exits after ~60s. Both go
 away with [the service](#running-it-outside-claude-code-openclaw-hermes-scripts-cron):
 
@@ -1027,7 +1026,7 @@ There is deliberately no wildcard — a nick with no entry in `nicks` gets no
 socket and is never reachable this way, the same allowlist-only posture as
 `[supervisor]`. Read [docs/native-bridge.md](docs/native-bridge.md) before
 enabling it: that protocol's own spec says sender attribution on the wire is
-composed text, not a verified fact, so everything this bridge delivers lands
+composed text with no verification, so everything this bridge delivers lands
 tagged `via: "native-bridge"` and attributed to a fixed placeholder id, never
 to whatever the wire claims — and by default it cannot force a wake by merely
 claiming `must_read` (`[bridge] trust_wake` opts back in). Outbound delivery
@@ -1100,7 +1099,7 @@ filesystem-permission-scoped (`0700`/`0600`, or `group_mode`'s deliberately
 widened group), and every bridge tags what it delivers —
 `dispatch_fs.BRIDGED_VIA_TAGS` is the enforced set, currently the git bridge
 and the [native-protocol bridge](#native-protocol-bridge) — so a local sender
-has no way to set `via` itself. A message with no `via` field could only have
+has no way to set `via` itself. Any message with no `via` field could only have
 been written by a process running as your own account (or, under
 `group_mode`, one you put in the group): the same trust you already extend
 to anything else running as you.

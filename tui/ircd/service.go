@@ -136,6 +136,13 @@ SystemCallErrorNumber=EPERM
 PrivateTmp=%s
 ReadWritePaths=%s
 
+# -- resources ----------------------------------------------------------------
+# Normal use stays far below this: an idle gateway polls nothing, and a poll
+# with a client connected costs about 4ms. If a regression makes polls
+# expensive again, the cap holds it to a quarter of a core and the IRC view
+# gets slow, which someone will notice. Nothing is logged when CPU climbs.
+CPUQuota=25%%
+
 [Install]
 WantedBy=default.target
 `, netAfter, exeQ, envLines, umask, privateTmp, relayQ), nil

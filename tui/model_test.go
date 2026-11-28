@@ -279,3 +279,20 @@ func TestSelectedRosterRowHighlightIsContiguous(t *testing.T) {
 		t.Fatalf("selection highlight must run to the row's end: %q", sel)
 	}
 }
+
+func TestAnEvictedMessageIsNotReAddedOnTheNextPoll(t *testing.T) {
+	m := newModel("/r", "", false, time.Second, "test", "c")
+	disk := make([]Message, maxTranscript+10)
+	for i := range disk {
+		disk[i] = Message{ID: fmt.Sprintf("m%d", i), SortMS: int64(i)}
+	}
+	m.accumulate(disk)
+	if len(m.transcript) != maxTranscript || m.transcript[0].ID != "m10" {
+		t.Fatalf("expected the newest %d kept, got %d from %s", maxTranscript, len(m.transcript), m.transcript[0].ID)
+	}
+	first := &m.transcript[0]
+	m.accumulate(disk) // the same relay, polled again
+	if &m.transcript[0] != first {
+		t.Fatal("a poll with nothing new rebuilt the transcript")
+	}
+}

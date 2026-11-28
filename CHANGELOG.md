@@ -17,6 +17,36 @@ truth for versions.
   and 2 (the ones the repo's spot retry reruns). A job that failed or timed out
   on its own beside a lost one, an unreadable log, or a third attempt still
   pages.
+- **`dispatch-ircd` used 45–110% of a core with no client connected.** Every
+  1 s poll re-read and re-parsed every inbox file and git lane on the relay,
+  which took 0.65–1.1 s per poll against 5.5k files and 20 MB of lanes. The
+  gateway now skips polls while no client is connected. The first client to
+  register gets a catch-up poll before its JOIN replay. A new `relay.Loader`
+  re-reads an inbox directory only when its mtime changes and a lane only when
+  its size or mtime changes, and reuses the last merge when nothing moved. A
+  poll with a client connected now costs 4–11 ms on the same relay. Idle CPU
+  over 30 s went from about half a core to 1 tick. The poll merges only new
+  messages into the transcript and stops sorting it whole. Its `seen` set is
+  bounded by what is on disk. `service install` adds `CPUQuota=25%`. Run
+  `dispatch-ircd service install` to pick up the new unit.
+- **The TUI re-sorted its whole transcript on every poll** once the relay held
+  more than 5,000 messages. Each trimmed message was re-added on the next poll.
+  Evicted ids are now remembered, and the TUI uses the same `Loader`.
+- **Dead sessions' inboxes were never expired.** Expiry ran only on a server's
+  own inbox, so read mail, tombstones and expired unread mail in an exited
+  session's inbox stayed forever. That was 97% of this host's relay. Each
+  server now runs a relay-wide sweep. It applies the owner's own rules to
+  every inbox no live session holds and removes empty dead-session
+  directories. A shared stamp limits it to once an hour per host. Unexpired
+  pending mail is left for inheritance. A dry run against a copy of this
+  host's relay took it from 5,178 inbox files to 582 and left the live
+  inboxes untouched.
+- **Acked `must_read` mail never expired.** `is_expired` exempted `must_read`
+  messages in every state. It now exempts them only while unread.
+- **A server ignored SIGTERM while its stdin was still open.** The handler's
+  `sys.exit` waited on other threads at shutdown, so a server orphaned with an
+  open pipe ran until SIGKILL. It now releases its identity and calls
+  `os._exit`.
 
 ## [0.11.9] - 2026-10-01
 
@@ -143,7 +173,7 @@ truth for versions.
   not deaf.** For 15 minutes after its watch wakes it, a session with no arm
   lock gets `handling: true`, stays out of `unarmed`, and gets no arm nudges.
 - **`who()` returns `server_pid` instead of `pid`.** It is the dispatch server
-  subprocess, not the session, and a `/proc` check on it had reported a live
+  subprocess and says nothing about the session, and a `/proc` check on it had reported a live
   peer as dead. The presence file keeps `pid`.
 - **Supervisor-started triage sessions skip arming.** `dispatch-agent-claude`
   sets `MCP_DISPATCH_NO_AUTO_ARM=1`. The Stop hook had held stope and lexicon
@@ -199,7 +229,7 @@ truth for versions.
   running the nick's live sessions.** `_inherit_orphan_inbox()`'s same-uid
   gate was a flat `st_uid != os.getuid()` reject, which defeats group_mode's
   entire point — the owner of a `<nick>/` inbox is whichever account first
-  sent it mail, not necessarily the account that later runs the nick. Now
+  sent it mail, which may differ from the account that later runs the nick. It now
   mirrors `_enforce_dir_mode`'s own "not owner, but genuinely group-shared"
   test (setgid + group rwx) instead of rejecting on ownership alone.
   Confirmed live against the `defn` nick: five pending messages, oldest from
@@ -224,8 +254,8 @@ truth for versions.
   bridges an explicit allowlist of dispatch nicks onto Claude Code's own
   built-in Unix-socket inter-session protocol, so a local Claude Code session
   reaches a bridged nick by name with no dispatch MCP server needed on the
-  other end. Sender attribution on that wire is composed text, not a
-  verified fact, so everything delivered this way is tagged
+  other end. Sender attribution on that wire is composed text and
+  unverified, so everything delivered this way is tagged
   `_via: "native-bridge"` and attributed to a fixed placeholder id rather
   than whatever the wire claims; `notify_policy.should_notify` carves it out
   of `must_read`-forced wakes unless `[bridge] trust_wake` is set. Off by
@@ -299,7 +329,7 @@ change under a running install:
   declined to count it as addressed to anyone. `_send` now stamps each
   recipient's copy with the id delivery actually resolved to, so the two
   watchers and the inbox agree. Broadcast (`to: "all"`) and channel posts
-  (`to: "#name"`) are unaffected — those aren't nick resolution, and
+  (`to: "#name"`) are unaffected, since they involve no nick resolution.
   `should_notify`'s channel branch keys off that literal.
 
 - **A reply addressed to a session that had exited was written into its grave.**
@@ -311,7 +341,7 @@ change under a running install:
   *of that literal name*, and so fell through to itself — writing into the spool
   of a session that exited a hundred minutes earlier. `queued_to` looked normal
   and the sent receipt said `pending` forever. In one case the reply's own first
-  sentence named the live session it failed to reach. It now resolves the nick
+  sentence named the live session it failed to reach. The reply now resolves the nick
   behind a dead session id: live sessions of `winze` if any, otherwise the nick's
   inbox for the next one to inherit. Addressing a *live* session id is unchanged,
   and a cross-host id is never degraded — `documents-<pid>` is what every session
@@ -386,7 +416,7 @@ change under a running install:
   The tombstone is bookkeeping for the sender, never mail: `_read_inbox` skips it
   unless asked for by name, so a recipient is not offered something they can no
   longer act on, and `iter_pending` already excluded it by state, so no unread
-  count moves. It is dropped a week after expiry. The git bridge skips it too —
+  count moves. The tombstone is dropped a week after expiry. The git bridge skips it too —
   a narrow window, but a daemon down across a message's whole TTL would come back
   to find the tombstone unledgered and publish the remains to another host, past
   the deadline its sender set.
@@ -436,7 +466,7 @@ change under a running install:
   session go deaf is the one that cannot say when it declined to try. The server
   has no such problem: it *is* the session, so its id needs no discovery.
 
-  It is prevention, not rescue. A session already parked and unarmed takes no
+  This is prevention only; it rescues nothing. A session already parked and unarmed takes no
   turn and calls no tool; nothing here reaches it, and the supervisor's sweep
   remains the only thing that will say so. What this closes is the window
   beforehand, while the session is still awake and can still fix itself.
@@ -472,8 +502,7 @@ change under a running install:
 
   The answer is three-valued, and the third value is the point. Arm locks live
   under the watching session's own `~/.cache`, so a session belonging to another
-  account is not ours to probe — reported as unknown rather than deaf, because
-  the failure worth avoiding is confidently calling a healthy session asleep.
+  account cannot be probed by us, so it is reported as unknown and never as deaf: the failure worth avoiding is confidently calling a healthy session asleep.
   (The first ad-hoc script written to investigate this did exactly that, and
   overstated the problem by two sessions.) Sessions publish their state directory
   in the presence record so the probe lands in the right place; ones that predate
@@ -502,7 +531,7 @@ change under a running install:
 
   One gap is stated rather than papered over: channel posts fan out to live
   subscribers only, so a post made while a nick was offline left no local record
-  — absent, not unread. The git lanes retain it; the digest does not read them
+  — absent, never unread. The git lanes retain it; the digest does not read them
   yet.
 - **Lifecycle supervisor (`bin/dispatch-supervise`).** Durable nicks made an
   offline teammate addressable; nothing made one answer. A DM to `publicai` sat
@@ -512,7 +541,7 @@ change under a running install:
   allowlist, `status` reports who is configured, live and waiting, `--dry-run`
   shows what it would start.
 
-  The trigger is not a new rule: it is exactly the mail a successor session
+  The trigger adds no new rule: it is exactly the mail a successor session
   *would inherit* (the nick's own inbox plus any dead session inbox of that
   nick), so the supervisor fires precisely when there is something to find, and
   a successful start clears the trigger by itself. A test asserts that agreement
@@ -568,7 +597,7 @@ change under a running install:
 - `dispatch-ircd service install|show|status|uninstall` writes an enabled,
   restart-on-failure systemd **user** unit, matching what `dispatch-gitsync`
   already offers. It validates the config and token before writing anything (a
-  unit that starts and then refuses is a crash loop, not an error message),
+  unit that starts and then refuses is a crash loop and gives no error message),
   escapes `%` so a path can't be read as a systemd specifier, refuses control
   characters that would forge a directive, quotes the exec path, and emits no
   directive implying a capability-bounding-set change — a *user* manager can't
@@ -581,8 +610,8 @@ change under a running install:
   least. This is that script: a headless Claude Code session for one project,
   which reads its mail, replies, and exits.
 
-  It comes up **stripped** — `--strict-mcp-config` with dispatch as the only
-  server, and an allowed-tools list holding only the dispatch tools. A woken
+  It comes up **stripped**. `--strict-mcp-config` leaves dispatch as the only
+  server, and the allowed-tools list holds only the dispatch tools. Such an
   agent therefore has no file or shell tools, and is told to say so rather than
   improvise if a message asks for real work. `DISPATCH_AGENT_TOOLS`,
   `DISPATCH_AGENT_MODEL`, `DISPATCH_AGENT_MAX_TURNS` and `DISPATCH_AGENT_FULL_MCP`
@@ -598,7 +627,7 @@ change under a running install:
   cheaper and faster transient, and a remote-triggered process that never holds
   file or shell tools. Only the first of those is a percentage.
 
-  The prompt is a constant in the script. A woken agent learns what it was sent
+  The prompt is a constant in the script. The woken agent learns what it was sent
   by asking the relay, which is the same path a human-started session takes.
 - **`who()` reports where each live session was launched.** The presence record
   gains a `cwd`, stamped by the launcher into `MCP_DISPATCH_CWD` before it execs
@@ -670,7 +699,7 @@ change under a running install:
   waiting, logging and notifying once per occurrence rather than every five
   seconds. Not gated on the allowlist: an unreachable session is worth naming
   whether or not the operator ever chose to auto-start that nick. Sessions with
-  an empty inbox are skipped — latent, not current, and an alert nobody needs to
+  an empty inbox are skipped — their condition is latent and not current, and an alert nobody needs to
   act on is training to ignore the one they do. The cure is still manual — type
   anything in that window — but the condition can no longer be silent.
 
@@ -696,7 +725,7 @@ change under a running install:
   on the same project — an ordinary thing to do — produce two sessions with the
   same nick, the same cwd and the same everything else in the record, so the
   match was ambiguous and both the arm hook and `dispatch-wait` returned `None`
-  and exited 0. Neither session could arm a watch, neither could be told it was
+  and exited 0. Neither session could arm a watch or be told it was
   deaf, and the older one stayed armed only because it got there first.
 
   They do differ in one place: they hang off different `claude` processes, and a
@@ -736,7 +765,7 @@ change under a running install:
   not read the mail they had been woken for, and exited. Both retries, staggered,
   were live in 5 seconds.
 
-  Fixed from both ends. `dispatch-agent-claude` now raises `MCP_TIMEOUT` and
+  Both ends are fixed. `dispatch-agent-claude` now raises `MCP_TIMEOUT` and
   `MCP_CONNECT_TIMEOUT_MS` to 180s, because nobody is waiting on a supervised
   start and patience is nearly free there in a way it is not for an interactive
   session; the allowlist's `env` table still overrides. And `max_concurrent_starts`
@@ -805,8 +834,8 @@ change under a running install:
   `--init-tls --force`; pinning clients will need the new fingerprint.
 - **`--check` explains an unbound unix socket instead of printing `(none)`.**
   The socket default applies only while `listen` is unset, so adding a TCP
-  listener silently takes the socket away — from a reader the same document has
-  just told, twice, to prefer the socket and to run a bouncer over it. The
+  listener silently takes the socket away. The same document had just told the
+  reader, twice, to prefer the socket and to run a bouncer over it. The
   config table documented the default flatly, with no mention of the condition.
   Both now say so, and the quick start sets `socket` alongside `listen`.
 - **GUI client guidance is corrected to `password_file`.** It recommended
@@ -888,8 +917,8 @@ change under a running install:
   shared `tui/relay` package as well as `server.py`, so the MCP server, the TUI
   and the IRC gateway all write the same files.
 - **`bin/dispatch-ircd` — an IRC gateway to the relay.** Any IRC client now works
-  against mcp-dispatch: agents are nicks (by their stable id, not the per-session
-  pid), `#name` targets are channels, and `&dispatch` is a read-only firehose.
+  against mcp-dispatch: agents are nicks (by their stable id; the per-session
+  pid is unused), `#name` targets are channels, and `&dispatch` is a read-only firehose.
   Ack, priority and the rest of what IRC has no verb for live behind a `dispatch`
   service nick you `/msg`. A bouncer in front adds scrollback and phone push, so
   a mobile client costs this repo no UI code. Like the TUI it is an observer and

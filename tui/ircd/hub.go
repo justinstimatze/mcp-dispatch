@@ -7,7 +7,9 @@
 // presence semantics stay owned by the MCP server alone.
 //
 // One poller feeds every connected client, so N clients cost one relay scan per
-// interval rather than N.
+// interval rather than N. With no client connected the poller skips every tick;
+// the first client to register triggers a catch-up poll before its first JOIN
+// replays the transcript.
 package main
 
 import (
@@ -27,6 +29,8 @@ type hub struct {
 	readGit  bool
 	interval time.Duration
 	history  int
+	loader   *relay.Loader
+	pollMu   sync.Mutex // one poll at a time: a catch-up in add and the ticker
 
 	mu         sync.RWMutex
 	snap       relay.Snapshot
@@ -59,16 +63,24 @@ func newHub(relayDir, repoDir string, readGit bool, interval time.Duration, hist
 	return &hub{
 		relayDir: relayDir, repoDir: repoDir, readGit: readGit,
 		interval: interval, history: history,
+		loader:  relay.NewLoader(),
 		seen:    map[string]bool{},
 		clients: map[*session]struct{}{},
 		nicks:   map[string]bool{},
 	}
 }
 
+// add registers a client. The first client after an idle stretch triggers a
+// silent catch-up poll, so messages that arrived while nobody was connected
+// appear in that client's JOIN replay.
 func (h *hub) add(s *session) {
 	h.mu.Lock()
+	idle := len(h.clients) == 0
 	h.clients[s] = struct{}{}
 	h.mu.Unlock()
+	if idle {
+		h.poll(true)
+	}
 }
 
 func (h *hub) remove(s *session) {
@@ -126,7 +138,9 @@ func (h *hub) recent(n int) []relay.Message {
 	return out
 }
 
-// run polls the relay until ctx is done. The first pass is absorbed silently:
+// run polls the relay until done, skipping every tick on which no client is
+// connected, because there is nobody to deliver to. The catch-up poll in add
+// covers the gap. The first pass is absorbed silently:
 // everything already on disk becomes history rather than a burst of "new"
 // traffic replayed into whoever happens to be connected at startup.
 func (h *hub) run(done <-chan struct{}) {
@@ -138,13 +152,17 @@ func (h *hub) run(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-t.C:
-			h.poll(false)
+			if h.clientCount() > 0 {
+				h.poll(false)
+			}
 		}
 	}
 }
 
 func (h *hub) poll(initial bool) {
-	snap := relay.Load(h.relayDir, h.repoDir, h.readGit)
+	h.pollMu.Lock()
+	defer h.pollMu.Unlock()
+	snap := h.loader.Load(h.relayDir, h.repoDir, h.readGit)
 
 	h.mu.Lock()
 	h.snap = snap
@@ -154,15 +172,15 @@ func (h *hub) poll(initial bool) {
 			continue
 		}
 		h.seen[m.ID] = true
-		h.transcript = append(h.transcript, m)
 		fresh = append(fresh, m)
 	}
-	sort.SliceStable(h.transcript, func(i, j int) bool {
-		return h.transcript[i].SortMS < h.transcript[j].SortMS
-	})
+	// Snapshot messages arrive sorted, so fresh is too; only the merge with the
+	// transcript is left, and a poll with nothing new does no sorting at all.
+	h.transcript = mergeByTime(h.transcript, fresh)
 	if len(h.transcript) > maxTranscript {
 		h.transcript = h.transcript[len(h.transcript)-maxTranscript:]
 	}
+	h.pruneSeen(snap.Messages)
 	clients := make([]*session, 0, len(h.clients))
 	for c := range h.clients {
 		clients = append(clients, c)
@@ -172,12 +190,55 @@ func (h *hub) poll(initial bool) {
 	if initial || len(fresh) == 0 {
 		return
 	}
-	sort.SliceStable(fresh, func(i, j int) bool { return fresh[i].SortMS < fresh[j].SortMS })
 	for _, c := range clients {
 		for _, m := range fresh {
 			c.onRelayMessage(m)
 		}
 	}
+}
+
+// pruneSeen bounds seen to the ids still on disk or in the transcript. Without
+// it seen grew by one id per message for the life of the process. Dropping an
+// id that is in neither is safe, because a poll can only announce what it reads
+// from disk.
+// Rebuilt only once it has doubled, so the cost is amortized across polls.
+// Caller holds h.mu.
+func (h *hub) pruneSeen(onDisk []relay.Message) {
+	if len(h.seen) <= 2*(len(onDisk)+len(h.transcript))+64 {
+		return
+	}
+	keep := make(map[string]bool, len(onDisk)+len(h.transcript))
+	for _, m := range onDisk {
+		keep[m.ID] = true
+	}
+	for _, m := range h.transcript {
+		keep[m.ID] = true
+	}
+	h.seen = keep
+}
+
+// mergeByTime merges two SortMS-ordered slices, keeping a's element first on a
+// tie so a message's position never moves once it is in the transcript.
+func mergeByTime(a, b []relay.Message) []relay.Message {
+	if len(b) == 0 {
+		return a
+	}
+	if len(a) == 0 || a[len(a)-1].SortMS <= b[0].SortMS {
+		return append(a, b...) // the usual case: everything new is newest
+	}
+	out := make([]relay.Message, 0, len(a)+len(b))
+	i, j := 0, 0
+	for i < len(a) && j < len(b) {
+		if b[j].SortMS < a[i].SortMS {
+			out = append(out, b[j])
+			j++
+		} else {
+			out = append(out, a[i])
+			i++
+		}
+	}
+	out = append(out, a[i:]...)
+	return append(out, b[j:]...)
 }
 
 // channels lists every channel currently visible — from live subscriptions and

@@ -213,26 +213,32 @@ func scanInbox(relay string) []Message {
 		if !e.IsDir() || isDotName(e.Name()) {
 			continue
 		}
-		inbox := filepath.Join(relay, e.Name())
-		files, err := os.ReadDir(inbox)
+		out = append(out, readInboxDir(filepath.Join(relay, e.Name()))...)
+	}
+	return out
+}
+
+// readInboxDir parses every message file in one inbox directory.
+func readInboxDir(inbox string) []Message {
+	files, err := os.ReadDir(inbox)
+	if err != nil {
+		return nil
+	}
+	var out []Message
+	for _, f := range files {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(inbox, f.Name())) //nolint:gosec // enumerated relay file
 		if err != nil {
 			continue
 		}
-		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".json") {
-				continue
-			}
-			data, err := os.ReadFile(filepath.Join(inbox, f.Name())) //nolint:gosec // enumerated relay file
-			if err != nil {
-				continue
-			}
-			var m Message
-			if json.Unmarshal(data, &m) != nil {
-				continue
-			}
-			m.SortMS = filenameMS(f.Name(), m)
-			out = append(out, m)
+		var m Message
+		if json.Unmarshal(data, &m) != nil {
+			continue
 		}
+		m.SortMS = filenameMS(f.Name(), m)
+		out = append(out, m)
 	}
 	return out
 }
@@ -250,36 +256,48 @@ func scanGit(repo string) []Message {
 	if repo == "" {
 		return nil
 	}
-	var laneFiles []string
+	var out []Message
+	for _, lane := range laneFiles(repo) {
+		out = append(out, readLane(lane)...)
+	}
+	return out
+}
+
+// laneFiles lists every DM lane and channel lane in a bus clone.
+func laneFiles(repo string) []string {
+	var files []string
 	if lanes, err := filepath.Glob(filepath.Join(repo, "lanes", "*.jsonl")); err == nil {
-		laneFiles = append(laneFiles, lanes...)
+		files = append(files, lanes...)
 	}
 	if chans, err := filepath.Glob(filepath.Join(repo, "channels", "*", "*.jsonl")); err == nil {
-		laneFiles = append(laneFiles, chans...)
+		files = append(files, chans...)
+	}
+	return files
+}
+
+// readLane parses the message records in one lane file.
+func readLane(lane string) []Message {
+	data, err := os.ReadFile(lane) //nolint:gosec // enumerated bus lane file
+	if err != nil {
+		return nil
 	}
 	var out []Message
-	for _, lane := range laneFiles {
-		data, err := os.ReadFile(lane) //nolint:gosec // enumerated bus lane file
-		if err != nil {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			var env laneEnvelope
-			if json.Unmarshal([]byte(line), &env) != nil || env.Type != "message" {
-				continue
-			}
-			var m Message
-			if json.Unmarshal(env.Body, &m) != nil || m.ID == "" {
-				continue
-			}
-			m.Via = "git"
-			m.SortMS = isoToMS(m.Timestamp)
-			out = append(out, m)
+		var env laneEnvelope
+		if json.Unmarshal([]byte(line), &env) != nil || env.Type != "message" {
+			continue
 		}
+		var m Message
+		if json.Unmarshal(env.Body, &m) != nil || m.ID == "" {
+			continue
+		}
+		m.Via = "git"
+		m.SortMS = isoToMS(m.Timestamp)
+		out = append(out, m)
 	}
 	return out
 }

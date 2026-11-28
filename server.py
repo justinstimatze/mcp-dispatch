@@ -187,6 +187,9 @@ TOMBSTONE_PREVIEW = 120
 # the cost of noticing late is a delay, while the cost of noticing never is the
 # message. See _start_sweeper.
 SWEEP_SECONDS = 120
+# How often the relay-wide sweep runs, across every session on the host: the
+# first session past the stamp does it and the rest skip. See _sweep_relay.
+RELAY_SWEEP_SECONDS = 3600
 # Past this, who() marks a cross-host roster entry stale. The roster tracks lane
 # activity rather than heartbeats, so this is a claim about the *session id* going
 # cold, not about the machine being unreachable — a stale entry's nick is still
@@ -714,6 +717,31 @@ def _reap_empty_inboxes() -> int:
     return removed
 
 
+def _mine_or_shared(d: Path) -> bool:
+    """Whether this process may rewrite mail in directory `d`.
+
+    Mirrors _enforce_dir_mode's own "not owner, but genuinely shared" test: a
+    directory just being owned by someone else isn't proof it's foreign mail —
+    under group_mode the owner is whichever account's process happened to mkdir
+    it first (often the *nick's own* bare inbox, created by a different account
+    than later runs its live sessions). Setgid plus group rwx is the proof this
+    dir is really shared rather than a stray foreign directory group_mode can't
+    explain.
+    """
+    try:
+        st = d.stat()
+    except OSError:
+        return False
+    if st.st_uid == os.getuid():
+        return True
+    return (
+        GROUP_MODE
+        and bool(st.st_mode & stat.S_ISGID)
+        and (st.st_mode & 0o070) == 0o070
+        and os.access(d, os.R_OK | os.W_OK | os.X_OK)
+    )
+
+
 def _inherit_orphan_inbox(agent_id: str) -> int:
     """Adopt pending mail from dead same-project inboxes. Returns count moved.
 
@@ -769,28 +797,8 @@ def _inherit_orphan_inbox(agent_id: str) -> int:
         pf = DISPATCH_DIR / ".presence" / f"{d.name}.json"
         if pf.exists() and _presence_is_live(pf):
             continue  # live peer, not a corpse
-        try:
-            st = d.stat()
-            is_owner = st.st_uid == os.getuid()
-            # Mirrors _enforce_dir_mode's own "not owner, but genuinely shared"
-            # test: a directory just being owned by someone else isn't proof it's
-            # foreign mail — under group_mode the owner is whichever account's
-            # process happened to mkdir it first (often the *nick's own* bare
-            # inbox, created by a different account than later runs its live
-            # sessions), and that's the exact case this function exists to adopt.
-            # Nick-name equality (the sibling/base match above) is the actual
-            # boundary; setgid+group-rwx is the proof this dir is really shared
-            # rather than a stray foreign directory group_mode can't explain.
-            shared = (
-                GROUP_MODE
-                and bool(st.st_mode & stat.S_ISGID)
-                and (st.st_mode & 0o070) == 0o070
-                and os.access(d, os.R_OK | os.W_OK | os.X_OK)
-            )
-            if not (is_owner or shared):
-                continue  # foreign, unshared directory — not mine to sweep
-        except OSError:
-            continue
+        if not _mine_or_shared(d):
+            continue  # foreign, unshared directory — not mine to sweep
         for f in sorted(d.glob("*.json")):
             try:
                 msg = json.loads(f.read_text())
@@ -854,32 +862,101 @@ def _cleanup_expired(agent_id: str) -> int:
     was true.
     """
     _maybe_sweep_stale_tmp()
-    inbox = DISPATCH_DIR / agent_id
+    return _cleanup_inbox(DISPATCH_DIR / agent_id)
+
+
+def _cleanup_inbox(inbox: Path) -> int:
+    """`_cleanup_expired`'s rules, applied to one inbox directory."""
     retired = 0
     for f in inbox.glob("*.json"):
         try:
             msg = json.loads(f.read_text())
+            retired += _retire(f, msg)
         except (json.JSONDecodeError, OSError):
             continue
-        state = msg.get("state", "pending")
-        try:
-            if state == "expired":
-                # The tombstone outlives the message, but not forever: a sender
-                # that has not looked in a week is not about to.
-                stamped = dispatch_fs.parse_timestamp(msg.get("expired_at", ""))
-                if stamped > 0 and time.time() > stamped + TOMBSTONE_TTL:
-                    f.unlink()
-                continue
-            if not _is_expired(msg):
-                continue
-            if state == "pending":
-                _atomic_write(f, _tombstone(msg))
-            else:
-                f.unlink()
-            retired += 1
-        except OSError:
-            continue
     return retired
+
+
+def _retire(f: Path, msg: dict) -> int:
+    """Apply expiry to one message file. Returns 1 if it retired a message."""
+    state = msg.get("state", "pending")
+    if state == "expired":
+        # The tombstone outlives the message, but not forever: a sender that has
+        # not looked in a week is not about to.
+        stamped = dispatch_fs.parse_timestamp(msg.get("expired_at", ""))
+        if stamped > 0 and time.time() > stamped + TOMBSTONE_TTL:
+            f.unlink()
+        return 0
+    if not _is_expired(msg):
+        return 0
+    if state == "pending":
+        _atomic_write(f, _tombstone(msg))
+    else:
+        f.unlink()
+    return 1
+
+
+def _sweep_relay() -> int:
+    """Apply expiry to every inbox no live session owns. Returns the count retired.
+
+    `_cleanup_expired` only ever runs on the caller's own inbox, so an inbox
+    outlives its session's cleanup: a dynamic-mode session that exits leaves its
+    read mail, its tombstones and its unread-but-expired mail in a directory
+    nobody opens again, and they stay forever. Every relay-wide reader pays for
+    them on every pass: dispatch-ircd and the git daemon both read every inbox.
+
+    The rules are the owner's own, so a dead inbox ends up exactly as its owner
+    would have left it: expired unread mail becomes a tombstone the sender's
+    receipt can still read, everything else past its deadline goes. Unexpired
+    pending mail is not touched; it is the sweeper's to adopt. A live session's
+    inbox is skipped so this never races its owner's acks.
+    """
+    retired = 0
+    for d in sorted(DISPATCH_DIR.iterdir()):
+        if not _is_foreign_inbox(d):
+            continue
+        pf = DISPATCH_DIR / ".presence" / f"{d.name}.json"
+        if pf.exists() and _presence_is_live(pf):
+            continue
+        if not _mine_or_shared(d):
+            continue
+        retired += _cleanup_inbox(d)
+    _reap_empty_inboxes()
+    return retired
+
+
+def _is_foreign_inbox(d: Path) -> bool:
+    """An inbox directory other than this session's own."""
+    return d.is_dir() and not d.name.startswith(".") and d.name != AGENT_ID
+
+
+def _maybe_sweep_relay() -> int:
+    """Run `_sweep_relay` if no session on this host has in the last hour.
+
+    Every session on the host shares the stamp, so ten sessions still sweep
+    once an hour between them. The flock keeps two from sweeping at once.
+    """
+    stamp = DISPATCH_DIR / ".relay-sweep"
+    try:
+        fh = open(stamp, "a+")  # noqa: SIM115 — held across the sweep below
+    except OSError:
+        return 0
+    try:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0  # another session is sweeping right now
+        st = os.fstat(fh.fileno())
+        if st.st_size and time.time() - st.st_mtime < RELAY_SWEEP_SECONDS:
+            return 0  # an empty stamp is one this call just created
+        retired = _sweep_relay()
+        fh.seek(0)
+        fh.truncate()
+        fh.write(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + "\n")
+        fh.flush()
+        return retired
+    finally:
+        fh.close()
 
 
 def _read_inbox(
@@ -1500,6 +1577,32 @@ def _start_sweeper(agent_id: str) -> None:
     threading.Thread(target=_loop, name="dispatch-sweeper", daemon=True).start()
 
 
+def _start_relay_sweeper() -> None:
+    """Run `_maybe_sweep_relay` for as long as this session lives, in every mode.
+
+    Dead inboxes pile up whether or not anything inherits from them. The first
+    pass waits a sweep interval so a fleet restart doesn't start with every
+    session walking the relay at once; the shared stamp makes all but one of
+    them a no-op anyway.
+    """
+
+    def _loop() -> None:
+        while True:
+            time.sleep(SWEEP_SECONDS)
+            try:
+                retired = _maybe_sweep_relay()
+            except OSError:
+                continue
+            if retired:
+                print(
+                    f"[dispatch] relay sweep retired {retired} expired message(s) "
+                    f"from inboxes no live session owns",
+                    file=sys.stderr,
+                )
+
+    threading.Thread(target=_loop, name="dispatch-relay-sweeper", daemon=True).start()
+
+
 # ---------------------------------------------------------------------------
 # Filesystem watcher (stderr alerts for the human operator)
 # ---------------------------------------------------------------------------
@@ -1561,8 +1664,17 @@ atexit.register(lambda: _release_id(AGENT_ID))
 
 
 def _on_sigterm(*_: object) -> None:
+    """Release the identity and exit now.
+
+    `sys.exit` only raises SystemExit in the main thread, and interpreter
+    shutdown then waits for the other threads. With stdin still open, which
+    happens when a parent dies but a child process keeps the pipe, a server
+    stayed alive after SIGTERM until it got SIGKILL. `os._exit` ends the process
+    without that wait. Releasing the presence file is the only cleanup needed.
+    """
     _release_id(AGENT_ID)
-    sys.exit(0)
+    sys.stderr.flush()
+    os._exit(0)
 
 
 signal.signal(signal.SIGTERM, _on_sigterm)
@@ -1570,6 +1682,7 @@ signal.signal(signal.SIGTERM, _on_sigterm)
 _start_watcher(AGENT_ID)
 _start_notifier(AGENT_ID)
 _start_sweeper(AGENT_ID)
+_start_relay_sweeper()
 
 # Build instructions from template. The default below is the load-bearing
 # "when to reach for this" contract — override it via the `instructions` config

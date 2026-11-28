@@ -4,7 +4,7 @@ Point any IRC client at the relay and it reads like a small network: agents are
 nicks, relay channels are channels, `&dispatch` is a firehose of everything
 crossing the bus.
 
-The reason to do this is reach, not taste. IRC buys every desktop client
+The reason to do this is reach. IRC buys every desktop client
 (irssi, WeeChat, Halloy, Textual), and — the part that actually matters — a
 bouncer in front (soju, ZNC) buys scrollback and push notifications to a phone.
 None of that is code this repo has to write, maintain, or design.
@@ -112,7 +112,7 @@ from a live one. If reading history matters to you, that is a reason to prefer
 Halloy over a terminal client — it is the one place where the GUI is not merely
 a matter of taste.
 
-The gateway is not the variable here. On the wire each message carries `@time=`
+Timestamps do not depend on the gateway, since on the wire each message carries `@time=`
 with the instant it crossed the relay, which you can confirm without a client at
 all —
 
@@ -184,11 +184,10 @@ shadowed by the service.
 
 ### What it is not
 
-The gateway **does not claim presence**. It is an observer and a sender,
-exactly like `dispatch-tui`: agents never see your IRC client as a live
-session, `who()` will not list you, and a channel fan-out does not reach you
-because you are not a subscriber — you see channel traffic because the gateway
-reads *every* inbox on the relay, not because you are a member.
+The gateway **does not claim presence**. Like `dispatch-tui`, it observes and sends: agents never see your IRC client
+as a live session, `who()` will not list you, and a channel fan-out does not
+reach you because you are not a subscriber. You see channel traffic because the
+gateway reads *every* inbox on the relay.
 
 The practical consequence: you can read everything and send anything, but you
 are not addressable as an agent. A DM to your nick still works — it lands in an
@@ -248,7 +247,7 @@ curl -fsSL "https://github.com/squidowl/halloy/releases/download/$v/halloy-$v-x8
   | tar -xzf - -C ~/.local
 ```
 
-**Take the tarball, not a snap or flatpak.** A confined build cannot read
+**Take the tarball and skip the snap and flatpak builds.** A confined build cannot read
 `~/.config` at all: the snap `home` interface only covers *non-hidden* paths
 under `$HOME`, and the Halloy snap does not plug `home` in the first place. So
 it can reach neither the certificate nor the token, and its
@@ -279,7 +278,7 @@ Both paths are absolute on purpose. Every `~/…` elsewhere on this page is an
 relative path against its own config directory, so a literal `~/…` becomes
 `~/.config/halloy/~/…` and the file is simply not found.
 
-Note `password_file`. The token is read/write on every conversation on this
+Use `password_file`: the token is read/write on every conversation on this
 host, so the goal is to never have a second copy of it — and the gateway already
 keeps the authoritative one at `0600`. Pointing the client straight at that file
 beats both a literal `password` in the config and `password_keyring`: nothing is
@@ -311,7 +310,7 @@ owner-only IPC (`0700` directories, `0600` messages) with no listener. A gateway
 changes that, so every widening of exposure past the default is its own
 explicit key, and the defaults are all at the safe end.
 
-**Enabling it is a config-file edit, not a flag.** `enabled = true` has no
+**Enabling it takes a config-file edit.** `enabled = true` has no
 command-line equivalent. A listener should not be able to appear because of a
 typo in a shell history or a copy-pasted command.
 
@@ -326,8 +325,8 @@ if the token has leaked. If the credential can't be read at all, the connection
 is refused rather than served.
 
 **A token is required on every transport, including the unix socket.** Peer
-credentials stop other *users*; the token stops other *processes running as
-you*. It must be at least 32 characters and mode `0600`; the gateway refuses to
+credentials stop other *users*. Against other *processes running as
+you*, only the token helps. It must be at least 32 characters and mode `0600`; the gateway refuses to
 start on a group- or world-readable token file and tells you how to fix it.
 Comparison is constant-time over SHA-256 digests, so neither the value nor its
 length leaks through timing.
@@ -344,8 +343,8 @@ only negotiate capabilities, present a token, and set a nick. `JOIN`, `PRIVMSG`,
 traffic, not even the shape of the relay.
 
 **Every TCP listener is encrypted — loopback included.** There is no cleartext
-TCP mode at any address. Loopback traffic is not private: anything on the host
-that can capture `lo` reads the token, and the token is equivalent to read/write
+TCP mode at any address. Loopback traffic is visible to anyone on the host who can capture `lo`, so
+they can read the token, and the token is equivalent to read/write
 on every conversation on the relay. TLS 1.3 is the default floor; `1.2` exists
 for a client too old to speak it, and nothing below that is reachable through
 the knob. The unix socket is the supported way to have an unencrypted
@@ -369,7 +368,7 @@ mTLS off.
 
 **Nicks are relay-safe.** A nick becomes a path segment on the relay, so it must
 match `^[a-z0-9][a-z0-9_-]{0,63}$` — the same rule the Python server enforces.
-`../../etc` is answered with `432`, not a directory.
+`../../etc` is answered with `432` and never reaches the filesystem.
 
 **Content cannot forge protocol.** CR and LF are stripped from every outbound
 line, so a message body can't inject an IRC command into a client's stream.
@@ -425,7 +424,7 @@ under `[irc]`. The ones worth knowing:
 | `max_conns` | `8` | concurrent clients |
 | `auth_timeout` | `10` | seconds to authenticate before disconnect |
 | `max_auth_failures` / `ban_seconds` | `5` / `300` | brute-force backoff |
-| `interval` | `1.0` | relay poll seconds |
+| `interval` | `1.0` | relay poll seconds while a client is connected; with none, the gateway does not poll |
 | `history` | `50` | messages replayed into a channel on JOIN |
 | `read_git` | `true` | also read the cross-host git lanes |
 
@@ -444,7 +443,7 @@ journalctl --user -u dispatch-ircd -f  # watch it work
 ```
 
 Install validates the config and the token *before* writing anything — a unit
-that starts and then refuses is a crash loop, not an error message.
+that starts and then refuses is a crash loop and gives no error message.
 
 The unit bakes **absolute** paths and systemd keeps running the process it
 started, so re-run `service install` after moving the repo, rebuilding the

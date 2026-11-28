@@ -13,10 +13,12 @@ type (
 	Message  = relay.Message
 	Agent    = relay.Agent
 	Snapshot = relay.Snapshot
+	Loader   = relay.Loader
 )
 
 var (
 	Load       = relay.Load
+	NewLoader  = relay.NewLoader
 	Send       = relay.Send
 	AckInbox   = relay.AckInbox
 	RelayDir   = relay.RelayDir

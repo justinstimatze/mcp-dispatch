@@ -89,9 +89,16 @@ def message_filename(from_id: str) -> str:
 
 
 def is_expired(msg: dict) -> bool:
-    """True if ``msg``'s TTL has elapsed. ``must_read`` never expires."""
+    """True if ``msg``'s TTL has elapsed.
+
+    ``must_read`` keeps an unread message from expiring. Once the message has
+    been read it expires like any other, so acked must_read mail doesn't stay
+    in its inbox permanently.
+    """
     ttl = msg.get("ttl")
-    if not ttl or ttl <= 0 or msg.get("must_read", False):
+    if not ttl or ttl <= 0:
+        return False
+    if msg.get("must_read", False) and msg.get("state", "pending") == "pending":
         return False
     sent_at = parse_timestamp(msg.get("timestamp", ""))
     if sent_at <= 0:
