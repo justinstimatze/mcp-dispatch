@@ -15,8 +15,7 @@ how `dispatch()` is called on either side.
 
 **Read the whole of [Threat model](#threat-model) before enabling this.** The
 native protocol's own spec says sender attribution on that wire is composed
-text, not a verified fact. This bridge is built around that fact, not in spite
-of it: every message it delivers is provenance-tagged and never granted the
+text and unverified. This bridge is built around that fact: every message it delivers is provenance-tagged and never granted the
 trust a normal local dispatch message gets.
 
 ## Quick start
@@ -96,11 +95,11 @@ socket — so "sent" means only that the write succeeded, mirroring how
 ("done, don't look again") once it's actually sent or permanently doesn't
 apply (broadcast, not one of `nicks`, `allow_outbound` off); one with no live
 native session for its recipient YET is deliberately left un-ledgered and
-retried every tick, so a message that arrives before its native target
-happens to start is still delivered once that target comes online, rather
-than being silently written off the moment it's first seen. The ledger itself
-lives in `.native-state/ucbridge-outbound.json`, deliberately not inside
-`.native/` itself, which is glob-and-prune owned by the who()-roster writer
+retried every tick. A message that arrives before its recipient's session
+starts is therefore delivered once that session comes online, and is never
+silently written off the moment it's first seen. The ledger itself
+lives in `.native-state/ucbridge-outbound.json`, outside
+`.native/` on purpose: `.native/` is glob-and-prune owned by the who()-roster writer
 below and would otherwise delete the ledger as a "stale" entry on the very
 next tick. Mirroring `git_bridge.py`'s identical first-run guard, messages
 already pending when the bridge is first enabled are seeded into that ledger
@@ -142,8 +141,8 @@ receipts — held, denied, expired, delivered). Neither is acted on, deliberatel
 
 - **`rename`** would let whatever peer can reach the socket change how this
   bridge's registered identity resolves. The bridge's identity is the
-  operator's `[bridge] nicks` config, not something a connecting peer gets to
-  negotiate — honoring a rename request from the wire would hand that control
+  operator's `[bridge] nicks` config, and a connecting peer gets no say in it
+  — honoring a rename request from the wire would hand that control
   to an untrusted sender.
 - **`peer_message_status`** (receipts) has no consumer here: `send_native` is
   intentionally fire-and-forget (see its docstring), and this bridge doesn't
@@ -280,5 +279,5 @@ around doesn't apply.
 - **Show `remote`-style staleness for native sessions.** Unlike a git-lane
   entry (durable — an agent can be hours offline and still listed, flagged
   `stale`), a dead native session has no history to remain reachable through:
-  `.native/` entries are dropped the tick they stop probing live, not marked
+  `.native/` entries are dropped the tick they stop probing live and are never marked
   stale.

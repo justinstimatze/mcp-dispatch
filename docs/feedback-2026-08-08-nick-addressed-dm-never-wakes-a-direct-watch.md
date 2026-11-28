@@ -47,7 +47,7 @@ anyone.
 
 ## Suggested fixes, roughly in order of leverage
 
-1. **Stamp the resolved id, not the typed one.** `_send`'s `_deliver_one`
+1. **Stamp the resolved id.** `_send`'s `_deliver_one`
    (`server.py:942-944`) already loops per resolved target; for the
    single-recipient DM case, writing `{**msg, "to": target}` instead of the
    shared `msg` dict closes the gap at the source and needs no change to
@@ -76,5 +76,5 @@ anyone.
 - `_inherit_orphan_inbox` was not involved — the session never restarted, and
   the file was never orphaned; it sat `pending` in the correct live inbox the
   whole time.
-- `should_notify`'s channel branch is unaffected — this was a DM, not a
-  channel post.
+- `should_notify`'s channel branch is unaffected — this was a DM and no
+  channel post was involved.

@@ -15,12 +15,12 @@ against it. This directory is that check.
   - `envelope` — the canonical field values, keyed exactly as the wire field
     names (`from`, not `from_`).
   - `jsonl` — this repo's own serialization of those fields, for exactly one
-    purpose: proving THIS repo's serializer is stable, not as something
-    another language's serializer should reproduce byte-for-byte.
+    purpose: proving THIS repo's serializer is stable. Another
+    language's serializer need not reproduce it byte-for-byte.
 
 ## What "compatible" means here — read before writing a loader
 
-**Struct-level equivalence, not byte-identical serialization.** This
+**Compatibility means struct-level equivalence; byte-identical serialization is not required.** This
 repo's `Envelope.to_json()` always writes all 11 header keys, nulls included.
 leat's Go struct uses `omitempty` on the nullable fields (`to`, `chan`, `key`,
 `ttl`, `sig`) — an omitted key and an explicit `null` are wire-equivalent by
@@ -49,7 +49,7 @@ known-good wire bytes for case 1.
 |---|---|
 | `basic-dm.json` | plain DM, all optional fields unset |
 | `channel-post.json` | channel post, finite TTL |
-| `lww-atom-seq-zero.json` | LWW state record; `seq=0` is a real value, not absence |
+| `lww-atom-seq-zero.json` | LWW state record; `seq=0` is a real value and never means absence |
 | `unicode-and-symbol-body.json` | non-ASCII sender id; CJK, emoji, and `<`/`&` in body |
 | `signed-message.json` | `sig` populated (v1: carried, unenforced) |
 | `ttl-zero-equals-never-expire-null-body.json` | `ttl=0` ≡ `ttl=null`; `body=null` |

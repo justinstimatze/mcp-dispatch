@@ -27,7 +27,7 @@ session under that nick.
 
 `peek_tool` reads `_read_inbox(AGENT_ID)` — `server.py:1445-1455`. `ack_tool`
 globs `DISPATCH_DIR / AGENT_ID` — `server.py:1497-1518`. Both are scoped to the
-calling session's own directory. So the digest counts across the nick and the
+calling session's own directory. The digest therefore counts across the nick while the
 two tools that could act on it read one inbox. A message in a sibling's
 directory is in the gap between them.
 
@@ -36,7 +36,7 @@ directory is in the gap between them.
 `is_expired` returns `False` unconditionally when `must_read` is set —
 `dispatch_fs.py:92-94`. `_reap_empty_inboxes` only removes directories that are
 *truly* empty (`server.py:598-622`), and this one is not. So the TTL never
-fires, the directory is never collected, and the entry stays in the nick's
+fires, nothing collects the directory, and the entry stays in the nick's
 digest for the life of the store.
 
 The three behaviours are individually defensible. Together they produce an
@@ -94,8 +94,8 @@ cannot presently test the thing its comment says it is testing.
    transport — which is where this bug lives.
 2. **Put the origin host in the `.remote` record**, so the inheritance guard can
    compare hosts instead of inferring foreignness from roster membership.
-3. **Make `must_read` bounded rather than immortal.** It is a defence against
-   inattention, not against death. A long TTL floor, or dropping the exemption
+3. **Make `must_read` bounded rather than immortal.** It guards against
+   inattention; death is outside what it covers. A long TTL floor, or dropping the exemption
    once the addressee has no presence file and no live session, keeps the
    intent and removes the permanence. Nothing that is unreachable should also
    be un-expirable.
@@ -115,8 +115,8 @@ lost.
 
 ## Workaround applied
 
-Three stranded messages were removed by hand from `DISPATCH_DIR`, all sent by
-the reporting session, all `must_read`, all in dead `stope-*` inboxes: one
+Three stranded messages were removed by hand from `DISPATCH_DIR`. All were sent by
+the reporting session, all were `must_read`, and all sat in dead `stope-*` inboxes: one
 `pending` (the visible ghost) and two `read` (inert to the digest but equally
-un-expirable). The nick's digest recomputed clean afterwards. That is cleanup,
-not a fix — the next `must_read` to a session that dies first reproduces it.
+un-expirable). The nick's digest recomputed clean afterwards. That is cleanup
+and fixes nothing — the next `must_read` to a session that dies first reproduces it.

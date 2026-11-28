@@ -1,7 +1,7 @@
 # Git-backed transport for mcp-dispatch (design)
 
-**Status:** design / RFC. Not implemented. **Decided:** mcp-dispatch owns this
-transport; ettle (and other coordination layers) consume it (see "Ownership").
+This document is a design / RFC and is not implemented. mcp-dispatch owns this
+transport (decided); ettle (and other coordination layers) consume it (see "Ownership").
 
 ## Goal & non-goals
 
@@ -34,7 +34,7 @@ The one trick everything rests on, and it's conflict-free by construction:
   `channels/<chan>/` and merge by `seq`/`ts`. The only cost is cross-author
   order *within* a channel — the same cross-lane-ordering problem we solve with
   an envelope `seq` (below), now scoped to channel participants.
-- **Union merge is a fallback, not the foundation.** If a flat shared file is
+- **Union merge is only a fallback.** If a flat shared file is
   ever wanted (e.g. extreme small-file counts), a `.gitattributes`
   `*.jsonl merge=union` driver makes concurrent appends auto-union — but it has
   reorder/duplicate edges on odd histories (mitigated by stable `id` + reader
@@ -96,8 +96,7 @@ can even be best-effort / optional.
 ### (a) Cleartext agent chat in git history → encrypt **per line**, app-layer
 
 **Opt-in, default off.** Like the local rail (trust = host), the baseline
-trust boundary is *repo access*; encryption is opt-in for cross-trust-boundary
-use. When on, the fix is **per-line application-layer encryption**: the `body`
+is *repo access*; encryption is opt-in for use across a trust boundary. When on, the fix is **per-line application-layer encryption**: the `body`
 of each record is encrypted before append, so the repo and its entire history
 store only ciphertext. Cleartext exists only in an authorized agent's working
 memory, never on disk in git.
@@ -129,7 +128,7 @@ Routing fields must be readable without decryption (and the git commit
 author + timestamp leak who-committed-when *regardless* of the envelope — you
 cannot out-design the commit graph). So **this transport provides body
 confidentiality + audit, NOT metadata privacy.** Who-talks-to-whom and timing
-are visible to anyone with repo read access. This is accepted for v1. Cheap
+are visible to anyone with repo read access. v1 accepts this. Cheap
 mitigation: allow **pseudonymous agent_ids** (a DM to `agent-7f3a` leaks less
 than to `acme-payroll-bot`). Full metadata privacy needs mixnets/PIR/oblivious
 storage — categorically incompatible with a git substrate; if a user needs
@@ -203,7 +202,7 @@ format*, the ratified header is (all cleartext except `body`):
 ```
 
 - `type` — **record discriminator** (`message` | `atom` | `ack` | `presence` |
-  …). Load-bearing: it's what lets one lane carry mixed records and lets ettle
+  …). It is what lets one lane carry mixed records and lets ettle
   be "just another body type." Without it, interop is impossible.
 - `from / to|chan / id / ts` — routing + dedup, readable without decrypting.
 - `key` — **LWW partition key** (cleartext, optional). `null` for event-stream
@@ -211,10 +210,10 @@ format*, the ratified header is (all cleartext except `body`):
   it to an atom's slot identity so "keep latest per `(from, key)`" runs on
   *encrypted* bodies without the compactor holding a decrypt key. Added at
   ettle's pre-implementation request — `from` alone is too coarse (ettle dedups
-  per-atom-slot, not per-author). Moot in v0 cleartext, future-proofs encryption.
+  per atom slot, and `from` carries only the author). Moot in v0 cleartext, future-proofs encryption.
 - `seq` — per-lane monotonic sequence, for causal/delivery-order
   reconstruction without trusting wall-clock (the cross-lane-ordering fix).
-- `ttl` — **in the header, not body**: compaction/expiry is a transport
+- `ttl` — **in the header, outside the body**: compaction/expiry is a transport
   function that must run on ciphertext, so the compactor can't be required to
   hold decryption keys.
 - `version` — schema version, forward-compat.
@@ -233,9 +232,8 @@ ettle's proposed `{from, ts, version, sig, body}` with `type`, `to|chan`,
 `key`, `id`, `seq`, `ttl` — the fields our routing, encryption, and compaction
 need cleartext. Cheap to fix now, expensive to reconcile later.
 
-**Consumer contract:** expose `Publish(envelope)` and
-`Collect() -> latest envelope per author`. A transport offering those two
-serves both the event-stream and state-snapshot consumers.
+A transport serves both the event-stream and state-snapshot consumers by
+exposing `Publish(envelope)` and `Collect() -> latest envelope per author`.
 
 ### Wire contract (language-independent — this, not any one API, is the seam)
 
@@ -282,15 +280,15 @@ lines (except opt-in compaction — off by default).
 
 **Not part of the contract** (each implementation owns these privately): the
 reader cursor / read-state, commit messages, and the commit author/email
-string (only the `from` field is load-bearing for routing; the git author is
+string (only the `from` field matters for routing; the git author is
 audit metadata).
 
 ### Cross-lane ordering
 
 Each lane is totally ordered (append-only). There is **no global cross-lane
 order** — cross-lane ordering is commit timestamp (clock-skew-unreliable) or
-needs logical clocks. State consumers (LWW atoms) barely care; **message**
-consumers may care about delivery/causality, so the envelope should carry
+needs logical clocks. State consumers (LWW atoms) barely care about order. **Message**
+consumers may need delivery/causality, so the envelope should carry
 enough (per-lane sequence + optional `reply_to`/logical clock) to reconstruct
 causal order where it matters, rather than trusting wall-clock.
 
@@ -319,9 +317,9 @@ Per-message commit+push is heavy; repo growth needs the (b)/(c) levers;
 host rate limits cap poll frequency; very high channel fan-out (everyone
 pulls everyone's lane) is awkward. This is a **durable / audited / cross-
 boundary / moderate-volume async bus**, not a real-time firehose. Within that
-envelope it's not just "still useful" — for cross-org/audited coordination
-it's the *only* admissible option, since the local rail's filesystem+flock
-security model can't cross a trust boundary.
+envelope it remains useful. Cross-org/audited coordination has no other
+admissible option, since the local rail's filesystem+flock security model
+can't cross a trust boundary.
 
 ## Ownership (decided)
 
@@ -339,6 +337,6 @@ Clean separation of concerns:
 
 The earlier worry about an external consumer constraining the API / timeline
 **does not apply here**: both are the same author's projects with a single
-user, so "ettle depends on mcp-dispatch" is internal layering, not a vendor
+user, so "ettle depends on mcp-dispatch" is internal layering and carries no vendor
 obligation. The shared envelope is the seam between the two layers; the local
 rail stays the flagship, the git bus is the second reference backend.
