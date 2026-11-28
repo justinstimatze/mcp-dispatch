@@ -6,6 +6,8 @@ truth for versions.
 
 ## [Unreleased]
 
+## [0.11.10] - 2026-11-27
+
 ### Fixed
 - **gate-router no longer pages a red for a run whose only failed jobs lost
   their runner.** A spot runner stopped on its reclaim notice ends its job as
@@ -1175,7 +1177,11 @@ change under a running install:
   relay across trusting accounts; `$PWD`-derived launcher identity; Stop-hook peek.
 - `SECURITY.md` and Dependabot config.
 
-[Unreleased]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.6...HEAD
+[Unreleased]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.10...HEAD
+[0.11.10]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.9...v0.11.10
+[0.11.9]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.8...v0.11.9
+[0.11.8]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.7...v0.11.8
+[0.11.7]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.6...v0.11.7
 [0.11.6]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.5...v0.11.6
 [0.11.5]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.4...v0.11.5
 [0.11.4]: https://github.com/justinstimatze/mcp-dispatch/compare/v0.11.3...v0.11.4
