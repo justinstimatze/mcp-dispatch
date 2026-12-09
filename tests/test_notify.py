@@ -74,3 +74,43 @@ def test_notifier_disabled_by_default(server):
     # Default config has no notify_command → notifier is a no-op.
     assert server.NOTIFY_COMMAND == ""
     server._start_notifier(server.AGENT_ID)  # must not raise or spawn anything
+
+
+def test_one_channel_post_is_announced_by_one_session(server_factory, tmp_path, monkeypatch):
+    """Every subscriber's inbox gets a copy with the same id; only the first
+    notifier to see it may bubble."""
+    monkeypatch.setenv("MCP_DISPATCH_STATE_DIR", str(tmp_path / "state"))
+    srv = server_factory("alpha", config_path=_cfg(tmp_path, 'notify_command = "notify-send"\n'))
+    msg = {"id": "msg-1", "from": "bob", "to": "#eng"}
+    assert srv._claim_notice(msg) is True
+    assert srv._claim_notice(dict(msg)) is False, "a second copy of the same post stays quiet"
+    assert srv._claim_notice({"id": "msg-2"}) is True
+    assert srv._claim_notice({}) is True, "no id means no dedup, never a lost bubble"
+    assert srv._claim_notice({"id": "../escape"}) is True
+
+
+def test_an_armed_session_bubbles_only_urgent_mail(server_factory, tmp_path):
+    srv = server_factory("alpha", config_path=_cfg(tmp_path, 'notify_command = "notify-send"\n'))
+    fresh = [{"id": "a", "priority": "normal"}, {"id": "b", "priority": "urgent"}]
+    assert [m["id"] for m in srv._bubble_worthy(fresh, True)] == ["b"]
+    assert [m["id"] for m in srv._bubble_worthy(fresh, False)] == ["a", "b"]
+    assert [m["id"] for m in srv._bubble_worthy(fresh, None)] == ["a", "b"]
+
+
+def test_a_poll_with_several_messages_makes_one_bubble(server_factory, tmp_path, monkeypatch):
+    srv = server_factory("alpha", config_path=_cfg(tmp_path, 'notify_command = "notify-send"\n'))
+    captured = []
+    monkeypatch.setattr(srv.subprocess, "run", lambda argv, **kw: captured.append(argv))
+    srv._notify_batch(
+        [
+            {"from": "bob", "content": "first thing", "priority": "normal"},
+            {"from": "carol", "content": "second", "priority": "urgent"},
+            {"from": "bob", "content": "third", "priority": "normal"},
+        ]
+    )
+    assert len(captured) == 1
+    joined = " ".join(captured[0])
+    assert "3 messages" in joined and "urgent" in joined
+    assert "bob" in joined and "carol" in joined and "first thing" in joined
+    srv._notify_batch([])
+    assert len(captured) == 1, "an empty poll is silent"
