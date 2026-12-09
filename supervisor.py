@@ -387,6 +387,29 @@ def waiting_mail(dispatch_dir: Path, nick: str, *, inherit: bool = True) -> int:
     )
 
 
+# A session alerted about stays quiet this long, even if it clears and returns.
+# Under memory pressure a session's watch drops and re-arms every few minutes;
+# re-alerting on each return sent one session's alert 616 times in nine days.
+DEAF_REALERT_SECS = 3600.0
+
+
+def session_frozen(pid: object) -> bool:
+    """True if ``pid`` sits in a frozen cgroup (cgroup v2 ``cgroup.events``).
+
+    A memory daemon such as rtux freezes a whole terminal pane, watch included.
+    That session is paused, not deaf: it reads its mail the moment it thaws, and
+    an alert for it only adds to the pile during the crunch that caused it.
+    Any read failure answers False, so a session is never hidden by guesswork.
+    """
+    try:
+        line = Path(f"/proc/{int(pid)}/cgroup").read_text().splitlines()[0]
+        rel = line.split("::", 1)[1].strip()
+        events = Path("/sys/fs/cgroup" + rel, "cgroup.events").read_text()
+    except (OSError, ValueError, IndexError, TypeError):
+        return False
+    return "frozen 1" in events.splitlines()
+
+
 def deaf_sessions(dispatch_dir: Path) -> list[tuple[str, int]]:
     """Live sessions holding no message watch, and how much mail waits in each.
 
@@ -411,6 +434,8 @@ def deaf_sessions(dispatch_dir: Path) -> list[tuple[str, int]]:
             continue
         aid = str(rec.get("agent_id") or "")
         if not aid or dispatch_common.armed_for(rec, pf) is not False:
+            continue
+        if session_frozen(rec.get("pid")):
             continue
         waiting = dispatch_fs.count_pending(dispatch_dir / aid)
         if waiting:
@@ -585,9 +610,10 @@ class Supervisor:
         self.dry_run = dry_run
         self.log = log
         self.states: dict[str, NickState] = {n: NickState() for n in cfg.agents}
-        # Sessions already alerted about, so a standing condition is said once and
-        # not every five seconds. Dropped when it clears, so a recurrence speaks up.
-        self._deaf_alerted: set[str] = set()
+        # When each session was last alerted about, so a standing or flapping
+        # condition is said once an hour at most. An entry outlives a clear, so a
+        # watch that drops and re-arms during a crunch does not re-alert.
+        self._deaf_alerted: dict[str, float] = {}
 
     # -- outcome bookkeeping ------------------------------------------------
 
@@ -680,10 +706,10 @@ class Supervisor:
             if decision.action == "start":
                 self._start(spec, state, decision, now)
 
-        self._sweep_deaf()
+        self._sweep_deaf(now)
         return decisions
 
-    def _sweep_deaf(self) -> None:
+    def _sweep_deaf(self, now: float) -> None:
         """Say when a session is running, holding mail, and unable to hear about it.
 
         A parked session emits no event, so nothing inside it can notice this and
@@ -698,18 +724,32 @@ class Supervisor:
         whether or not the operator ever chose to auto-start it.
         """
         current = dict(deaf_sessions(self.dispatch_dir))
+        self._deaf_alerted = {
+            a: t for a, t in self._deaf_alerted.items() if now - t < DEAF_REALERT_SECS
+        }
+        fresh: list[str] = []
         for aid, waiting in current.items():
             if aid in self._deaf_alerted:
                 continue
-            self._deaf_alerted.add(aid)
+            self._deaf_alerted[aid] = now
             why = (
                 f"{aid} is running but holds no message watch — {waiting} message(s) "
                 "waiting that nothing will wake it to read. Type anything in that "
                 "window; its next turn arms the watch."
             )
             self.log(f"[supervise] {why}")
-            dispatch_common.notify("mcp-dispatch: a session cannot hear you", why)
-        self._deaf_alerted &= set(current)
+            fresh.append(f"{aid} ({waiting} waiting)")
+        # One bubble per sweep, however many sessions went deaf in it.
+        if len(fresh) == 1:
+            dispatch_common.notify(
+                "mcp-dispatch: a session cannot hear you",
+                f"{fresh[0]}. Type anything in that window; its next turn arms the watch.",
+            )
+        elif fresh:
+            dispatch_common.notify(
+                f"mcp-dispatch: {len(fresh)} sessions cannot hear you",
+                ", ".join(fresh) + ". Type anything in each window; its next turn arms the watch.",
+            )
 
     def _start(self, spec: AgentSpec, state: NickState, decision: Decision, now: float) -> None:
         if self.dry_run:
