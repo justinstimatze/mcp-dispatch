@@ -1475,12 +1475,84 @@ def _should_notify(msg: dict) -> bool:
     )
 
 
+# How long a "this message was announced" marker is kept. Copies of one channel
+# post land in every subscriber's inbox with the same id, and each session's
+# notifier would otherwise announce its own copy.
+NOTICE_MARKER_TTL = 86400.0
+
+
+def _claim_notice(msg: dict) -> bool:
+    """True if this session should announce ``msg``: no other session has yet.
+
+    The first notifier to create ``<state>/notified/<id>`` wins. Any failure other
+    than "already exists" answers True, so a broken marker directory costs a
+    duplicate bubble and never a lost one.
+    """
+    mid = str(msg.get("id") or "")
+    if not mid or "/" in mid or mid.startswith("."):
+        return True
+    marks = dispatch_common.state_dir() / "notified"
+    try:
+        marks.mkdir(parents=True, exist_ok=True)
+        os.close(os.open(marks / mid, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _prune_notice_markers(now: float) -> None:
+    marks = dispatch_common.state_dir() / "notified"
+    try:
+        for f in marks.iterdir():
+            try:
+                if now - f.stat().st_mtime > NOTICE_MARKER_TTL:
+                    f.unlink()
+            except OSError:
+                continue
+    except OSError:
+        pass
+
+
+def _bubble_worthy(fresh: list[dict], armed: bool | None) -> list[dict]:
+    """Which of this poll's notify-worthy messages need a desktop bubble.
+
+    An armed session's watch wakes the model on the same messages, so the model
+    reads them without the operator's help: only an urgent one still bubbles.
+    Unarmed or unprobeable, every message bubbles, since nothing else will
+    surface it.
+    """
+    if armed is True:
+        return [m for m in fresh if m.get("priority") == "urgent"]
+    return list(fresh)
+
+
+def _notify_batch(msgs: list[dict]) -> None:
+    """One bubble for everything one poll found."""
+    if not msgs:
+        return
+    if len(msgs) == 1:
+        _notify(msgs[0])
+        return
+    senders = sorted({str(m.get("from", "?")) for m in msgs})
+    urgent = any(m.get("priority") == "urgent" for m in msgs)
+    summary = f"dispatch: {len(msgs)} {'messages, one urgent or more' if urgent else 'messages'}"
+    first = (msgs[0].get("content", "") or "").replace("\n", " ")[:120]
+    _notify_raw(summary, f"from {', '.join(senders)}. First: {first}")
+
+
 def _notify(msg: dict) -> None:
     """Run NOTIFY_COMMAND with (summary, body). Best-effort; never raises."""
     sender = msg.get("from", "?")
     pri = msg.get("priority", "normal")
     summary = f"dispatch: {pri} message from {sender}"
     body = (msg.get("content", "") or "").replace("\n", " ")[:200]
+    _notify_raw(summary, body)
+
+
+def _notify_raw(summary: str, body: str) -> None:
+    """Run NOTIFY_COMMAND with (summary, body). Best-effort; never raises."""
     try:
         # argv list (no shell); command is local trusted config. "--" stops the
         # message-derived summary/body from being parsed as options (e.g. a body
@@ -1512,20 +1584,29 @@ def _start_notifier(agent_id: str) -> None:
             seen = {p.name for p in inbox.glob("*.json")}
         except OSError:
             seen = set()
+        last_prune = 0.0
         while True:
             time.sleep(NOTIFY_POLL_SECONDS)
             try:
                 current = {p.name for p in inbox.glob("*.json")}
             except OSError:
                 continue
+            fresh: list[dict] = []
             for name in sorted(current - seen):
                 try:
                     msg = json.loads((inbox / name).read_text())
                 except (json.JSONDecodeError, OSError):
                     continue
                 if _should_notify(msg):
-                    _notify(msg)
+                    fresh.append(msg)
             seen = current
+            if fresh:
+                wanted = _bubble_worthy(fresh, dispatch_common.armed(agent_id))
+                _notify_batch([m for m in wanted if _claim_notice(m)])
+            now = time.time()
+            if now - last_prune > 3600:
+                _prune_notice_markers(now)
+                last_prune = now
 
     threading.Thread(target=_loop, name="dispatch-notifier", daemon=True).start()
 
