@@ -1061,7 +1061,8 @@ def test_expired_mail_does_not_make_a_session_deaf(tmp_path):
 
 def test_the_sweep_says_it_once_and_again_only_if_it_recurs(tmp_path, no_desktop):
     """A standing condition on a five-second tick must not become a firehose,
-    and a cleared-then-returned one must not be swallowed."""
+    a watch that drops and re-arms within the hour must not re-alert, and a
+    condition that returns after the hour must not be swallowed."""
     dd = tmp_path / "relay"
     dd.mkdir()
     _plant(dd, "proj-42", mid="m1")
@@ -1079,6 +1080,11 @@ def test_the_sweep_says_it_once_and_again_only_if_it_recurs(tmp_path, no_desktop
             f.unlink()
         sup.tick()
         _plant(dd, "proj-42", mid="m2")  # and a new message arrives
+        sup.tick()
+        said = [ln for ln in lines if "no message watch" in ln]
+        assert len(said) == 1, "a flap within the hour stays quiet"
+
+        sup._deaf_alerted["proj-42"] -= supervisor.DEAF_REALERT_SECS  # the hour passes
         sup.tick()
         assert len([ln for ln in lines if "no message watch" in ln]) == 2
         assert len(no_desktop) == 2, "the operator is told, not just the log"
@@ -1100,6 +1106,50 @@ def test_the_sweep_covers_sessions_outside_the_allowlist(tmp_path, no_desktop):
     try:
         sup.tick()
         assert any("stranger-9" in ln for ln in lines)
+    finally:
+        for h in handles:
+            if h is not None:
+                h.close()
+
+
+def test_a_frozen_session_is_paused_not_deaf(tmp_path, monkeypatch):
+    """A pane a memory daemon froze reads its mail when it thaws. Alerting for
+    it adds a bubble to the crunch that caused the freeze."""
+    dd = tmp_path / "relay"
+    dd.mkdir()
+    _plant(dd, "proj-42", mid="m1")
+    handles = _live_session(dd, "proj-42", tmp_path / "state", armed=False)
+    monkeypatch.setattr(supervisor, "session_frozen", lambda pid: True)
+    try:
+        assert supervisor.deaf_sessions(dd) == []
+    finally:
+        for h in handles:
+            if h is not None:
+                h.close()
+
+
+def test_a_running_or_unknown_pid_reads_as_not_frozen():
+    assert supervisor.session_frozen(os.getpid()) is False
+    assert supervisor.session_frozen(None) is False
+    assert supervisor.session_frozen("not-a-pid") is False
+
+
+def test_many_deaf_sessions_in_one_sweep_make_one_bubble(tmp_path, no_desktop):
+    dd = tmp_path / "relay"
+    dd.mkdir()
+    handles = []
+    for aid in ("proj-1", "proj-2", "proj-3"):
+        _plant(dd, aid, mid="m1")
+        handles += _live_session(dd, aid, tmp_path / f"state-{aid}", armed=False)
+    lines: list[str] = []
+    sup = supervisor.Supervisor(dd, _cfg(agents={}), log=lines.append)
+    try:
+        sup.tick()
+        said = [ln for ln in lines if "no message watch" in ln]
+        assert len(said) == 3, "the log keeps one line each"
+        assert len(no_desktop) == 1
+        summary, body = no_desktop[0]
+        assert "3 sessions" in summary and all(a in body for a in ("proj-1", "proj-2", "proj-3"))
     finally:
         for h in handles:
             if h is not None:
