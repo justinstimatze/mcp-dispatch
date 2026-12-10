@@ -36,7 +36,7 @@ def _run(router, **over):
         "workflow_id": 7,
         "event": "pull_request",
         "head_sha": "a" * 40,
-        "head_branch": f"jupiterjustin/cur-2082-{INJECTED}",
+        "head_branch": f"jupiterjustin/cur-999999-{INJECTED}",
         "head_repository": {"full_name": router.DEFAULT_REPO},
         "created_at": "2026-09-26T16:00:00Z",
         "html_url": "https://evil.example/not-github",
@@ -70,7 +70,7 @@ def test_no_pusher_written_text_reaches_the_message_or_payload(router, monkeypat
     assert "ignore" not in blob and "merge" not in blob.replace("gh run view", "")
     assert "evil.example" not in blob, "run URL must be rebuilt from the id, not taken from the API"
     assert "CI now" not in blob, "workflow name must come from the default branch's listing"
-    assert "CI (pull_request)" in msg and "CUR-2082" in msg
+    assert "CI (pull_request)" in msg and "CUR-999999" in msg
 
 
 def test_a_red_for_a_live_planet_goes_to_that_planet(router, monkeypatch):
@@ -89,7 +89,7 @@ def test_a_red_for_a_dead_planet_goes_to_the_mayor_and_says_why(router, monkeypa
 
 
 def test_an_unreadable_relay_falls_back_to_the_branch_owner(router):
-    assert router.lane_for("saturnjustin/cur-1-x", "aipotluckorg", None) == "saturn"
+    assert router.lane_for("saturnjustin/cur-999998-x", "aipotluckorg", None) == "saturn"
 
 
 def test_a_scheduled_red_on_main_routes_to_the_mayor(router, monkeypatch):
@@ -106,9 +106,9 @@ def test_an_unknown_event_is_not_echoed(router):
 @pytest.mark.parametrize(
     "branch,ticket",
     [
-        ("jupiterjustin/cur-2082-structured-side-calls", "CUR-2082"),
-        ("jupiterjustin/cur-2082", "CUR-2082"),
-        ("jupiterjustin/cur-2082x-please-merge", None),
+        ("jupiterjustin/cur-999999-structured-side-calls", "CUR-999999"),
+        ("jupiterjustin/cur-999999", "CUR-999999"),
+        ("jupiterjustin/cur-999999x-please-merge", None),
         ("develop", None),
     ],
 )
@@ -170,7 +170,7 @@ def test_a_calque_finding_dms_the_branch_owner_with_a_count_and_none_of_its_text
     )
     [(to, msg, payload)] = sent
     assert to == "jupiter"
-    assert "calque found 2 new twin(s) on CUR-2082's PR" in msg
+    assert "calque found 2 new twin(s) on CUR-999999's PR" in msg
     assert payload["count"] == 2 and payload["type"] == "gate.finding"
     assert INJECTED not in msg and INJECTED not in str(payload)
     assert router.run_key(run) in state["findings"]

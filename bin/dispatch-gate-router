@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dispatch-gate-router — close the loop CUR-1515 named: every quality gate in
+"""dispatch-gate-router — close the loop: every quality gate in
 aipotluck.org terminates at a human reading a Slack message. This polls the
 repo's own CI runs for new failures on every workflow (minus an optional
 --deny list) and DMs a dispatch message to the one live lane that owns each
@@ -7,7 +7,7 @@ distinct failure, so that lane wakes itself instead of waiting for a person
 to notice.
 
 Not a GitHub Actions workflow, on purpose. `workflow_run` shares the exact
-restriction `schedule:`/`workflow_dispatch:` already have (CUR-1360): GitHub
+restriction `schedule:`/`workflow_dispatch:` already have: GitHub
 only registers a workflow file that lives on the repo's DEFAULT branch, and
 this repo's non-emergency work lands on `develop` first. A router that only
 reacts once promoted is a router that reacts to nothing for however long that
