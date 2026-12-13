@@ -26,6 +26,7 @@ _ENV_KEYS = [
     "MCP_DISPATCH_CONFIG",
     "MCP_DISPATCH_CHANNELS",
     "MCP_DISPATCH_STATE_DIR",
+    "CLAUDE_CODE_ENTRYPOINT",  # the suite may itself run inside an sdk-cli session
 ]
 
 

@@ -94,6 +94,11 @@ def test_opting_out_silences_it(server_factory):
         os.environ.pop("MCP_DISPATCH_NO_AUTO_ARM", None)
 
 
+def test_a_session_whose_watch_would_be_killed_on_a_timer_is_not_told(server, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "sdk-cli")
+    assert "_arm_required" not in server.peek_tool()
+
+
 @pytest.mark.parametrize("tool", ["peek", "who", "digest", "dispatch", "task"])
 def test_every_tool_seam_carries_it(server_factory, tool):
     """peek, who and digest never went through `_with_pending` — they read the

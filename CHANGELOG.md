@@ -6,6 +6,14 @@ truth for versions.
 
 ## [Unreleased]
 
+### Fixed
+- **Idle non-interactive sessions no longer wake every two hours.** Claude Code
+  kills a background task in an `sdk-cli` session after two hours at most and
+  wakes the model when it does. The Stop hook then asked for a new watch, so the
+  session looped, rereading its whole conversation each time. The arm hook, the
+  server's `_arm_required` notice and `dispatch-wait`'s wake text no longer ask
+  those sessions for a watch. They read messages on their next turn.
+
 ## [0.11.10] - 2026-11-27
 
 ### Fixed

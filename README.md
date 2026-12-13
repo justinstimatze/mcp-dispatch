@@ -429,6 +429,12 @@ silent.
 } }
 ```
 
+The hook stays silent in non-interactive Claude Code sessions (`sdk-cli`, such as
+ones started from the Claude app). Claude Code kills a background task there after
+two hours at most and wakes the model when it does, so a watch would wake an idle
+session on a timer. Those sessions read their messages on their next turn, and
+`who()` lists them as unarmed.
+
 Disable per environment with `auto_arm = false` in the config or
 `MCP_DISPATCH_NO_AUTO_ARM=1` in the environment. It no-ops when no relay or agent
 resolves, so wiring it globally is safe.

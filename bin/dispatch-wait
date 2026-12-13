@@ -231,11 +231,13 @@ def _summary(agent_id: str, notify_on: str, msgs: list[dict]) -> str:
             f"  from {m.get('from', '?')} → {m.get('to', '?')}{_marks(m)}: "
             f"{preview}  (id {m.get('id', '?')})"
         )
-    lines.append(
-        "Use peek() to read in full and ack() when handled. Then re-arm with a "
-        "background Bash task (run_in_background: true):\n"
-        f"    MCP_DISPATCH_AGENT_ID={agent_id} {common.waiter_path()}"
-    )
+    handle = "Use peek() to read in full and ack() when handled."
+    if not common.background_tasks_capped():
+        handle += (
+            " Then re-arm with a background Bash task (run_in_background: true):\n"
+            f"    MCP_DISPATCH_AGENT_ID={agent_id} {common.waiter_path()}"
+        )
+    lines.append(handle)
     return "\n".join(lines)
 
 

@@ -85,6 +85,22 @@ def auto_arm_disabled(cfg: dict) -> bool:
     return flat(cfg, "auto_arm") is False
 
 
+def background_tasks_capped() -> bool:
+    """True in a session whose harness kills background tasks on a timer.
+
+    Claude Code stops a background Bash command in a non-interactive (`sdk-cli`)
+    session after 30 minutes by default and 2 hours at most, and re-invokes the
+    model when it does. A watch there ends on the clock instead of on a message,
+    so asking for the next one wakes an idle session every two hours for as long
+    as it lives, past the prompt cache's one-hour lifetime, so most of those wakes
+    rewrite the whole conversation to the cache. Interactive (`cli`) sessions have
+    no such limit.
+
+    Such a session is never asked to hold a watch. Its mail stays in the inbox and
+    is read on its next turn, and who() reports it as unarmed."""
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli"
+
+
 def md5_key(text: str) -> str:
     return hashlib.md5(text.encode(), usedforsecurity=False).hexdigest()[:8]
 
@@ -378,7 +394,8 @@ def arm_instruction(agent_id: str, cfg: dict | None = None, relay: Path | None =
     The watch is a one-shot background Bash task, not `--follow` under Monitor.
     Monitor caps a registration at 30 minutes and has no persistent mode, so a
     `--follow` watch died every half hour and the Stop hook woke an idle session
-    just to re-arm it. A background task has no cap and exits only on a message.
+    just to re-arm it. A background task in an interactive session has no cap and
+    exits only on a message; callers check background_tasks_capped() first.
     The agent id goes in the command because the waiter's fallback resolves it
     from the working directory, which fails when the session sits in a
     subdirectory of the project."""

@@ -291,3 +291,12 @@ def test_one_shot_summary_marks_provenance_and_gives_a_working_rearm(tmp_path):
         assert f"MCP_DISPATCH_AGENT_ID=alice {WAIT}" in out
     finally:
         holder.close()
+
+
+def test_one_shot_summary_omits_the_rearm_when_background_tasks_are_capped(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    _write_msg(dispatch_dir, "alice", to="alice", content="hi", mid="m1")
+    proc = _launch(dispatch_dir, state_dir, "--notify-on", "all", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
+    out, _ = proc.communicate(timeout=5)
+    assert "m1" in out and "ack()" in out
+    assert "re-arm" not in out

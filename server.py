@@ -1430,13 +1430,14 @@ def _arm_nudge(result: dict) -> dict:
     session that has already parked; a session only becomes unreachable by
     parking unarmed, and this is a chance to catch that beforehand.
 
-    Silent when the watch is armed, when the operator opted out, and when the arm
-    state is unreadable — `None` is not `False`, and claiming a healthy session is
-    deaf is the worse error.
+    Silent when the watch is armed, when the operator opted out, when the harness
+    would kill a watch on a timer (background_tasks_capped), and when the arm state is
+    unreadable — `None` is not `False`, and claiming a healthy session is deaf is
+    the worse error.
     """
     if not isinstance(result, dict):
         return result
-    if dispatch_common.auto_arm_disabled(_ARM_CFG):
+    if dispatch_common.auto_arm_disabled(_ARM_CFG) or dispatch_common.background_tasks_capped():
         return result
     if dispatch_common.armed(AGENT_ID) is not False:
         return result

@@ -28,6 +28,9 @@ holds (either mode) (hooks/.. and bin/dispatch-wait agree on the path). flock is
 uid-agnostic and pid-reuse-immune, and the kernel frees it the instant the watch
 dies — so a crashed watch is detected as unarmed and re-nudged.
 
+Silent in a session whose background tasks are killed on a timer: there each kill
+would wake the model just to re-arm (see dispatch_common.background_tasks_capped).
+
 Opt out with MCP_DISPATCH_NO_AUTO_ARM=1 or `auto_arm = false` in the config.
 
 Identity + dispatch-dir resolution mirrors hooks/dispatch-peek.py exactly.
@@ -111,7 +114,7 @@ def main() -> int:
     cwd = payload.get("cwd") or os.getcwd()
 
     cfg = common.load_config()
-    if common.auto_arm_disabled(cfg):
+    if common.auto_arm_disabled(cfg) or common.background_tasks_capped():
         return 0
 
     dispatch_dir = common.dispatch_dir(cfg)

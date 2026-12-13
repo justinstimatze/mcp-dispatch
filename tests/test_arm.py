@@ -19,12 +19,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ARM = REPO_ROOT / "hooks" / "dispatch-arm.py"
 
 
-def _run(event, *, dispatch_dir, state_dir, agent="alice", config_path=None):
+def _run(event, *, dispatch_dir, state_dir, agent="alice", config_path=None, entrypoint="cli"):
     env = {
         "MCP_DISPATCH_AGENT_ID": agent,
         "MCP_DISPATCH_DIR": str(dispatch_dir),
         "MCP_DISPATCH_STATE_DIR": str(state_dir),
         "MCP_DISPATCH_CONFIG": str(config_path or dispatch_dir.parent / "no-such-config.toml"),
+        "CLAUDE_CODE_ENTRYPOINT": entrypoint,
         "PATH": "/usr/bin:/bin",
     }
     proc = subprocess.run(
@@ -68,6 +69,16 @@ def test_stop_armed_is_silent(tmp_path):
     finally:
         fh.close()
     assert proc.stdout.strip() == ""
+
+
+def test_session_with_capped_background_tasks_is_never_asked(tmp_path):
+    """An sdk-cli session's watch is killed on a timer, and the kill wakes the
+    session. Asking for another one is what made idle sessions loop."""
+    dispatch_dir, state_dir = _setup(tmp_path)
+    for event in ("SessionStart", "Stop", "Stop", "Stop"):
+        proc = _run(event, dispatch_dir=dispatch_dir, state_dir=state_dir, entrypoint="sdk-cli")
+        assert proc.returncode == 0
+        assert proc.stdout.strip() == ""
 
 
 def test_session_start_unarmed_injects_without_blocking(tmp_path):
