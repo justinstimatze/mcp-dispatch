@@ -94,6 +94,12 @@ default_ttl = 604800  # 7 days
 # Env override: MCP_DISPATCH_READ_WITHIN.
 # read_within = 120
 #
+# Per-agent override for a busy hub that should batch harder. A key matches the
+# agent id itself or any "<key>-<pid>" launcher id; the longest match wins.
+# Urgent mail still wakes at once.
+# [read_within_by_agent]
+# myhub = 900
+#
 # auto_arm (default true): when hooks/dispatch-arm.py is wired into SessionStart
 # and Stop, the session keeps a `dispatch-wait` watch running with no human in
 # the loop (the hook nudges the model — only the model can start the wake

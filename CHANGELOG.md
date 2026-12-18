@@ -13,6 +13,9 @@ truth for versions.
   recipient's default. `dispatch-wait` holds the wake until the first pending
   message is due, so FYIs that arrive close together cost one wake instead of
   several. Urgent mail still wakes at once.
+- **`[read_within_by_agent]` sets a longer hold for one session.** Keys match
+  an agent id or its `<key>-<pid>` launcher ids, so a hub that receives most
+  of the mail can batch for longer than the rest of the fleet.
 - **A wake prints the messages themselves.** `dispatch-wait`'s summary carries
   each message's full text (capped per message and in total) and the ids to
   ack, so handling a wake no longer takes a `peek()` turn first.

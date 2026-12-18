@@ -357,3 +357,19 @@ def test_wake_prints_the_whole_message_and_the_ack_ids(tmp_path):
         assert body in out and 'ack(["f1"])' in out and "no peek() is needed" in out
     finally:
         holder.close()
+
+
+def test_read_within_by_agent_matches_the_launcher_id_prefix(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path, agent="hub-123")
+    holder = _hold_presence(dispatch_dir, agent="hub-123")
+    cfg = tmp_path / "cfg.toml"
+    cfg.write_text("read_within = 0\n[read_within_by_agent]\nhub = 900\nhu = 0\n")
+    try:
+        _write_msg(dispatch_dir, "hub-123", to="hub-123", content="plain", mid="h1")
+        proc = _launch(dispatch_dir, state_dir, "--max-lifetime", "0.8",
+                       MCP_DISPATCH_AGENT_ID="hub-123", MCP_DISPATCH_CONFIG=str(cfg),
+                       MCP_DISPATCH_NOTIFY_ON="direct")
+        out, _ = proc.communicate(timeout=5)
+        assert "h1" not in out
+    finally:
+        holder.close()
