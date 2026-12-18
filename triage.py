@@ -35,12 +35,13 @@ import dispatch_common as common
 # everything that varies goes in the user message.
 SYSTEM_PROMPT = (
     "You triage messages for a parked coding-agent session that is woken only "
-    "when something needs it. For each message decide act_now: true only if "
-    "the recipient must do something soon (answer a question, make a requested "
-    "change, unblock a sender, react to a failure or a decision that is "
-    "waiting on it). act_now is false for status reports, completed-work "
-    "notices, FYIs, acknowledgements, thanks and anything that can be read at "
-    "the next natural turn. When unsure, answer true. Return one verdict per "
+    "when something needs it. Like a busy coworker's inbox, almost everything "
+    "can wait for the next natural turn. For each message decide act_now: true "
+    "only if the sender is blocked until the recipient answers a question or "
+    "approves something addressed to it. act_now is false for status reports, "
+    "failures and errors reported for information, completed-work notices, "
+    "plans, ideas, FYIs, acknowledgements and thanks. When unsure, answer "
+    "false: held mail is never lost, only read later. Return one verdict per "
     "message id."
 )
 
