@@ -59,6 +59,7 @@ via the ack() tool.
 from __future__ import annotations
 
 import argparse
+import calendar
 import json
 import os
 import sys
@@ -122,6 +123,44 @@ def _my_channels(dispatch_dir: Path, agent_id: str) -> list[str]:
 # The TTL rule lives in dispatch_fs, beside the rest of the on-disk contract, so
 # the waiter, the server and the supervisor can't disagree about what has expired.
 _expired = dispatch_fs.is_expired
+
+
+def _default_read_within() -> int:
+    """Seconds a message without its own read_within may wait to be batched with
+    later mail before it wakes the session. MCP_DISPATCH_READ_WITHIN, else the
+    config's read_within, else 0 (wake at once)."""
+    raw = os.environ.get("MCP_DISPATCH_READ_WITHIN")
+    if raw is None:
+        raw = common.flat(common.load_config(), "read_within")
+    try:
+        return int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _due(m: dict, default: int) -> float | None:
+    """When m should wake the session (epoch seconds), or None if it never wakes
+    it on its own. Urgent mail is due at once; read_within -1 rides along with
+    the next wake."""
+    if m.get("priority") == "urgent":
+        return 0.0
+    rw = m.get("read_within")
+    try:
+        rw = default if rw is None else int(rw)
+    except (TypeError, ValueError):
+        rw = default
+    if rw < 0:
+        return None
+    try:
+        sent = calendar.timegm(time.strptime(str(m.get("timestamp")), "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return 0.0
+    return sent + rw
+
+
+def _any_due(msgs: list[dict], default: int) -> bool:
+    now = time.time()
+    return any((d := _due(m, default)) is not None and now >= d for m in msgs)
 
 
 def _qualifying(dispatch_dir: Path, agent_id: str, notify_on: str) -> list[dict]:
@@ -223,20 +262,39 @@ def _follow(
         time.sleep(interval)
 
 
+# How much of each message the wake prints, so the woken session can act
+# without a peek() turn. Longer ones are cut and say so.
+SUMMARY_BODY_CHARS = 1500
+SUMMARY_TOTAL_CHARS = 8000
+
+
 def _summary(agent_id: str, notify_on: str, msgs: list[dict]) -> str:
     lines = [f"[mcp-dispatch] {len(msgs)} message(s) for {agent_id} (notify_on={notify_on}):"]
+    budget = SUMMARY_TOTAL_CHARS
+    cut = False
     for m in msgs[:10]:
-        preview = (m.get("content", "") or "")[:100].replace("\n", " ")
-        lines.append(
-            f"  from {m.get('from', '?')} → {m.get('to', '?')}{_marks(m)}: "
-            f"{preview}  (id {m.get('id', '?')})"
-        )
-    handle = "Use peek() to read in full and ack() when handled."
+        body = m.get("content", "") or ""
+        room = min(SUMMARY_BODY_CHARS, max(budget, 200))
+        if len(body) > room:
+            body, cut = body[:room] + f" […{len(m.get('content', '')) - room} more chars]", True
+        budget -= len(body)
+        lines.append(f"--- {m.get('id', '?')} from {m.get('from', '?')} → {m.get('to', '?')}{_marks(m)}:")
+        lines.append(body)
+    lines.append("---")
+    ids = ", ".join(f'"{m.get("id", "?")}"' for m in msgs[:10])
+    handle = (
+        "The text is above; peek() only for a message marked cut."
+        if cut
+        else "The full text is above, so no peek() is needed."
+    )
+    handle += f" Handle them, then in one set of parallel tool calls ack([{ids}])"
     if not common.background_tasks_capped():
         handle += (
-            " Then re-arm with a background Bash task (run_in_background: true):\n"
+            " and re-arm with a background Bash task (run_in_background: true):\n"
             f"    MCP_DISPATCH_AGENT_ID={agent_id} {common.waiter_path()}"
         )
+    else:
+        handle += "."
     lines.append(handle)
     return "\n".join(lines)
 
@@ -349,10 +407,13 @@ def main() -> int:
     # model again, and repeat. A message arriving between wake and re-arm is new,
     # so it still ends the wait immediately.
     reported = _load_reported(agent_id)
+    default_rw = _default_read_within()
     while True:
         hits = _qualifying(dispatch_dir, agent_id, notify_on)
         new = [m for m in hits if str(m.get("id") or "") not in reported]
-        if new:
+        # Wake once the first message is due, and hand over everything pending,
+        # so mail that may wait rides along instead of waking the session again.
+        if new and _any_due(new, default_rw):
             # Keep only ids still pending, so the record never outgrows the inbox.
             _save_reported(agent_id, {str(m.get("id") or "") for m in hits})
             print(_summary(agent_id, notify_on, new))

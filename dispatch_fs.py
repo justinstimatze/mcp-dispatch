@@ -341,6 +341,7 @@ def send_message(
     must_read: bool = False,
     kind: str | None = None,
     about: str | None = None,
+    read_within: int | None = None,
     dynamic_mode: bool,
     agent_ids: list[str],
     max_message_bytes: int,
@@ -354,6 +355,8 @@ def send_message(
     hand-rolled a second time by an external caller reimplementing the wire
     format from outside.
     """
+    if read_within is not None and (not isinstance(read_within, int) or read_within < -1):
+        raise ValueError(f"read_within must be -1, 0 or seconds (got {read_within!r}).")
     if ttl is not None and ttl < 0:
         raise ValueError(f"ttl must be >= 0 (got {ttl}); use 0 or omit for no expiry.")
     triage = _triage_fields(kind, about)
@@ -373,6 +376,8 @@ def send_message(
         "state": "pending",
     }
     msg.update(triage)
+    if read_within is not None:
+        msg["read_within"] = read_within
 
     # Enforce size limit against the bytes actually written (indent=2, matching
     # atomic_write) plus headroom for the read_at/state fields added on read.

@@ -1013,6 +1013,7 @@ def _send(
     must_read: bool = False,
     kind: str | None = None,
     about: str | None = None,
+    read_within: int | None = None,
 ) -> dict:
     """Write a message to the target's inbox. Fan-out for 'all'.
 
@@ -1033,6 +1034,7 @@ def _send(
         must_read=must_read,
         kind=kind,
         about=about,
+        read_within=read_within,
         dynamic_mode=DYNAMIC_MODE,
         agent_ids=AGENT_IDS,
         max_message_bytes=MAX_MESSAGE_BYTES,
@@ -1863,6 +1865,11 @@ mcp = FastMCP("dispatch", instructions=_instructions)
         "kind ('fyi', 'ask', 'decision' or 'conflict') says what the message is for "
         "and about names what it concerns (a path, interface or ticket), so a "
         "recipient can triage without reading the body. "
+        "read_within says when the recipient should read it, in seconds: 0 wakes "
+        "an idle recipient now, N lets it batch with other mail and wake within N "
+        "seconds, -1 never wakes it (read at its next wake or tool call). Omit for "
+        "the relay's default; urgent always wakes now. Every wake of a big session "
+        "costs several full turns, so give FYIs a generous read_within. "
         "Re-sending a message identical to one of yours nobody has read yet is "
         "dropped and returns duplicate_of. "
         "Returns queued_to, the inboxes the message now waits in; it says nothing "
@@ -1883,6 +1890,7 @@ def dispatch_tool(
     must_read: bool = False,
     kind: str | None = None,
     about: str | None = None,
+    read_within: int | None = None,
 ) -> dict:
     """Send a message to other agents."""
     key = _send_key(
@@ -1897,6 +1905,7 @@ def dispatch_tool(
             "about": about,
             "must_read": must_read,
             "ttl": ttl,
+            "read_within": read_within,
         },
     )
     earlier = _unread_duplicate(key)
@@ -1921,6 +1930,7 @@ def dispatch_tool(
         must_read=must_read,
         kind=kind,
         about=about,
+        read_within=read_within,
     )
     _SENT_KEYS[key] = (sent["id"], len(sent.get("queued_to", [])))
     result = {

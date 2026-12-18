@@ -298,5 +298,62 @@ def test_one_shot_summary_omits_the_rearm_when_background_tasks_are_capped(tmp_p
     _write_msg(dispatch_dir, "alice", to="alice", content="hi", mid="m1")
     proc = _launch(dispatch_dir, state_dir, "--notify-on", "all", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
     out, _ = proc.communicate(timeout=5)
-    assert "m1" in out and "ack()" in out
+    assert "m1" in out and "ack([\"m1\"])" in out
     assert "re-arm" not in out
+
+
+# ── read_within: the sender says when the recipient should read it ─────────
+
+
+def test_read_within_holds_the_wake_and_batches_later_mail(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi one", mid="w1", read_within=2)
+        proc = _launch(dispatch_dir, state_dir, MCP_DISPATCH_NOTIFY_ON="direct")
+        time.sleep(0.8)
+        assert proc.poll() is None, "woke before the message was due"
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi two", mid="w2", read_within=60)
+        out, _ = proc.communicate(timeout=6)
+        assert "w1" in out and "w2" in out and "fyi two" in out
+    finally:
+        holder.close()
+
+
+def test_read_within_minus_one_rides_along_with_the_next_wake(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="whenever", mid="r1", read_within=-1)
+        out = _one_shot(dispatch_dir, state_dir, "--max-lifetime", "0.8")
+        assert "r1" not in out and "within" in out
+        _write_msg(dispatch_dir, "alice", to="alice", content="now", mid="r2", priority="urgent", read_within=-1)
+        out = _one_shot(dispatch_dir, state_dir, "--max-lifetime", "3")
+        assert "r1" in out and "r2" in out
+    finally:
+        holder.close()
+
+
+def test_default_read_within_comes_from_the_environment(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="plain", mid="d1")
+        proc = _launch(dispatch_dir, state_dir, "--max-lifetime", "0.8",
+                       MCP_DISPATCH_NOTIFY_ON="direct", MCP_DISPATCH_READ_WITHIN="120")
+        out, _ = proc.communicate(timeout=5)
+        assert "d1" not in out
+    finally:
+        holder.close()
+
+
+def test_wake_prints_the_whole_message_and_the_ack_ids(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        body = "line one\nline two " + "x" * 300
+        _write_msg(dispatch_dir, "alice", to="alice", content=body, mid="f1")
+        out = _one_shot(dispatch_dir, state_dir)
+        assert body in out and 'ack(["f1"])' in out and "no peek() is needed" in out
+    finally:
+        holder.close()

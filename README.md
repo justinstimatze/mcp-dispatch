@@ -358,6 +358,12 @@ the message itself waits until that session next takes a turn and acks it. See
 
 ### Waking a parked session (`dispatch-wait`)
 
+A message can carry `read_within`, in seconds: `0` wakes the recipient now, `N`
+lets it wait up to N seconds and batch with later mail, `-1` never wakes it on
+its own. Without one, the recipient's `read_within` config (or
+`MCP_DISPATCH_READ_WITHIN`) applies; urgent always wakes at once. A wake prints
+every pending message in full with the ids to ack, so it needs no `peek()`.
+
 A desktop notification alerts *you*, but the model still won't act until its
 next turn. To wake the **model** on arrival without burning turns on a timer,
 run `bin/dispatch-wait` as a **background Bash task** (`run_in_background`). It

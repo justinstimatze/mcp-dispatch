@@ -6,6 +6,17 @@ truth for versions.
 
 ## [Unreleased]
 
+### Added
+- **`read_within` lets a message say when it should be read.** `dispatch` takes
+  `read_within` in seconds (0 now, N within N seconds, -1 only with the next
+  wake); a `read_within` config key or `MCP_DISPATCH_READ_WITHIN` sets the
+  recipient's default. `dispatch-wait` holds the wake until the first pending
+  message is due, so FYIs that arrive close together cost one wake instead of
+  several. Urgent mail still wakes at once.
+- **A wake prints the messages themselves.** `dispatch-wait`'s summary carries
+  each message's full text (capped per message and in total) and the ids to
+  ack, so handling a wake no longer takes a `peek()` turn first.
+
 ### Fixed
 - **Idle non-interactive sessions no longer wake every two hours.** Claude Code
   kills a background task in an `sdk-cli` session after two hours at most and

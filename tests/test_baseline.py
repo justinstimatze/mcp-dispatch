@@ -106,3 +106,15 @@ def test_who_lists_self(server):
     result = server.who_tool()
     assert result["self"] == "alpha"
     assert any(a["agent_id"] == "alpha" for a in result["agents"])
+
+
+def test_read_within_is_stored_and_validated(server):
+    import pytest
+
+    server._send("alpha", "beta", "fyi", read_within=600)
+    server._send("alpha", "beta", "whenever", read_within=-1)
+    server._send("alpha", "beta", "default")
+    got = {m["content"]: m.get("read_within") for m in server._read_inbox("beta")}
+    assert got == {"fyi": 600, "whenever": -1, "default": None}
+    with pytest.raises(ValueError):
+        server._send("alpha", "beta", "bad", read_within=-5)

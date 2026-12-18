@@ -85,6 +85,15 @@ default_ttl = 604800  # 7 days
 # (zero tokens while idle). For "wake me only on messages addressed to me", set:
 #   notify_on = "direct"
 #
+# read_within (default 0): seconds a qualifying message may wait before
+# dispatch-wait wakes the session. The waiter wakes when the first pending
+# message is due and hands over every pending message in full, so one wake
+# covers a batch. A sender can set its own read_within per message (0 = now,
+# -1 = never wake alone); urgent always wakes at once. Each wake of a large
+# session costs several full-context turns, so a busy hub wants this above 0.
+# Env override: MCP_DISPATCH_READ_WITHIN.
+# read_within = 120
+#
 # auto_arm (default true): when hooks/dispatch-arm.py is wired into SessionStart
 # and Stop, the session keeps a `dispatch-wait` watch running with no human in
 # the loop (the hook nudges the model — only the model can start the wake
