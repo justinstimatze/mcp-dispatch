@@ -373,3 +373,199 @@ def test_read_within_by_agent_matches_the_launcher_id_prefix(tmp_path):
         assert "h1" not in out
     finally:
         holder.close()
+
+
+# ── triage: a cheap model decides whether a due wake is worth it ───────────
+
+
+class _FakeTriage:
+    """Local stand-in for an OpenAI-compatible endpoint. `act` names the message
+    ids the fake model rules act_now; everything else is can-wait."""
+
+    def __init__(self, act=(), status=200):
+        import http.server
+        import threading
+
+        outer = self
+        self.act, self.status, self.calls = set(act), status, []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.calls.append(body)
+                if outer.status != 200:
+                    self.send_response(outer.status)
+                    self.end_headers()
+                    return
+                rows = json.loads(body["messages"][1]["content"])
+                out = {"verdicts": [{"id": r["id"], "act_now": r["id"] in outer.act} for r in rows]}
+                data = json.dumps(
+                    {
+                        "choices": [{"message": {"content": json.dumps(out)}}],
+                        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.00001},
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}/v1"
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+def _triage_cfg(tmp_path, url, extra=""):
+    cfg = tmp_path / "triage.toml"
+    cfg.write_text(
+        f'triage = true\ntriage_model = "m"\ntriage_base_url = "{url}"\n'
+        f'triage_api_key_env = "FAKE_TRIAGE_KEY"\n{extra}'
+    )
+    return str(cfg)
+
+
+def _triage_wait(tmp_path, dispatch_dir, state_dir, cfg, *args):
+    return _launch(dispatch_dir, state_dir, *args, MCP_DISPATCH_CONFIG=cfg,
+                   MCP_DISPATCH_NOTIFY_ON="direct", FAKE_TRIAGE_KEY="k")
+
+
+def test_triage_can_wait_holds_the_wake(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi: merged", mid="t1", kind="fyi")
+        proc = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url), "--max-lifetime", "1.5")
+        out, _ = proc.communicate(timeout=6)
+        assert "t1" not in out and "within" in out
+        assert len(fake.calls) == 1
+        rows = json.loads(fake.calls[0]["messages"][1]["content"])
+        assert rows[0]["id"] == "t1" and rows[0]["kind"] == "fyi" and rows[0]["text"] == "fyi: merged"
+        assert fake.calls[0]["response_format"]["json_schema"]["strict"] is True
+        log = [json.loads(l) for l in (state_dir / "triage.jsonl").read_text().splitlines()]
+        assert log[0]["wake"] is False and log[0]["verdicts"] == {"t1": False}
+        assert log[0]["tokens"]["prompt_tokens"] == 100 and log[0]["cost"] == 0.00001
+        assert "fyi: merged" not in json.dumps(log)  # ids and verdicts only
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_needs_action_wakes_with_held_mail_riding_along(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act={"t3"})
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi", mid="t2")
+        cfg = _triage_cfg(tmp_path, fake.url)
+        proc = _triage_wait(tmp_path, dispatch_dir, state_dir, cfg)
+        time.sleep(1.0)
+        assert proc.poll() is None, "woke on a can-wait message"
+        _write_msg(dispatch_dir, "alice", to="alice", content="please fix X", mid="t3")
+        out, _ = proc.communicate(timeout=6)
+        assert "t3" in out and "t2" in out  # the held FYI rides along
+        assert len(fake.calls) == 2
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_urgent_and_must_read_bypass_it(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="boom", mid="u1", priority="urgent")
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url)).communicate(timeout=6)[0]
+        assert "u1" in out and not fake.calls
+        _write_msg(dispatch_dir, "alice", to="alice", content="must", mid="u2", must_read=True)
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url), "--max-lifetime", "3").communicate(timeout=6)[0]
+        assert "u2" in out and not fake.calls
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_endpoint_error_wakes(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(status=500)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi", mid="e1")
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url)).communicate(timeout=6)[0]
+        assert "e1" in out
+        log = json.loads((state_dir / "triage.jsonl").read_text().splitlines()[0])
+        assert log["wake"] is True and "error" in log
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_missing_key_and_dead_endpoint_wake(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi", mid="k1")
+        cfg = _triage_cfg(tmp_path, "http://127.0.0.1:9/v1")
+        out = _launch(dispatch_dir, state_dir, MCP_DISPATCH_CONFIG=cfg,
+                      MCP_DISPATCH_NOTIFY_ON="direct").communicate(timeout=6)[0]  # no key set
+        assert "k1" in out
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi", mid="k2")
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, cfg).communicate(timeout=6)[0]  # refused
+        assert "k2" in out
+    finally:
+        holder.close()
+
+
+def test_triaged_ids_do_not_retrigger_until_new_mail(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi", mid="r1")
+        cfg = _triage_cfg(tmp_path, fake.url)
+        _triage_wait(tmp_path, dispatch_dir, state_dir, cfg, "--max-lifetime", "1").communicate(timeout=6)
+        assert len(fake.calls) == 1
+        # A relaunch (state persisted) must not re-ask about r1.
+        _triage_wait(tmp_path, dispatch_dir, state_dir, cfg, "--max-lifetime", "1").communicate(timeout=6)
+        assert len(fake.calls) == 1
+        _write_msg(dispatch_dir, "alice", to="alice", content="more", mid="r2")
+        _triage_wait(tmp_path, dispatch_dir, state_dir, cfg, "--max-lifetime", "1").communicate(timeout=6)
+        assert len(fake.calls) == 2
+        rows = json.loads(fake.calls[1]["messages"][1]["content"])
+        assert [r["id"] for r in rows] == ["r2"]
+        assert fake.calls[0]["messages"][0] == fake.calls[1]["messages"][0]  # static prefix
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_by_agent_switches_it_on_for_one_agent_only(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path, agent="hub-1")
+    holder = _hold_presence(dispatch_dir, agent="hub-1")
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "hub-1", to="hub-1", content="fyi", mid="b1")
+        cfg = _triage_cfg(tmp_path, fake.url)
+        Path(cfg).write_text(Path(cfg).read_text().replace("triage = true", "triage = false"))
+        # off by default for this agent
+        out = _launch(dispatch_dir, state_dir, MCP_DISPATCH_AGENT_ID="hub-1", MCP_DISPATCH_CONFIG=cfg,
+                      MCP_DISPATCH_NOTIFY_ON="direct", FAKE_TRIAGE_KEY="k").communicate(timeout=6)[0]
+        assert "b1" in out and not fake.calls
+        # on via [triage_by_agent]
+        _write_msg(dispatch_dir, "hub-1", to="hub-1", content="fyi", mid="b2")
+        Path(cfg).write_text(Path(cfg).read_text() + "[triage_by_agent]\nhub = true\n")
+        proc = _launch(dispatch_dir, state_dir, "--max-lifetime", "1", MCP_DISPATCH_AGENT_ID="hub-1",
+                       MCP_DISPATCH_CONFIG=cfg, MCP_DISPATCH_NOTIFY_ON="direct", FAKE_TRIAGE_KEY="k")
+        out, _ = proc.communicate(timeout=6)
+        assert "b2" not in out and len(fake.calls) == 1
+    finally:
+        holder.close()
+        fake.close()

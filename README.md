@@ -364,6 +364,17 @@ its own. Without one, the recipient's `read_within` config (or
 `MCP_DISPATCH_READ_WITHIN`) applies; urgent always wakes at once. A wake prints
 every pending message in full with the ids to ack, so it needs no `peek()`.
 
+**Triage (optional).** A wake of a large session costs several full-context
+turns, and many wakes are FYIs. With triage on, `dispatch-wait` sends the due
+messages (sender, kind, about, priority, first 600 characters) to a cheap model
+at the moment a wake would fire. If the model rules every one can wait, the
+waiter stays asleep, acks nothing, and the held messages ride along on the next
+real wake. Urgent and `must_read` messages never go through it, and any failure
+(no key, timeout, bad reply) wakes the session. Each decision is appended to
+`triage.jsonl` in the state dir (`~/.cache/mcp-dispatch` by default) as ids and
+verdicts only, so misclassifications can be audited. Any OpenAI-compatible
+endpoint works; see `config.example.toml` for the keys.
+
 A desktop notification alerts *you*, but the model still won't act until its
 next turn. To wake the **model** on arrival without burning turns on a timer,
 run `bin/dispatch-wait` as a **background Bash task** (`run_in_background`). It

@@ -7,6 +7,16 @@ truth for versions.
 ## [Unreleased]
 
 ### Added
+- **Optional cheap-model triage before a wake.** With `triage_model` set and
+  triage switched on (`triage = true`, or per agent in `[triage_by_agent]`),
+  `dispatch-wait` asks a small OpenAI-compatible model whether any due message
+  needs action now. If none does it keeps waiting without acking or marking
+  anything; those messages ride along on the next wake and are not triaged
+  again. Urgent and `must_read` mail wakes without triage, and any error,
+  timeout or missing key wakes too. The reply is schema-enforced structured
+  output, and each decision (ids, verdicts, latency, tokens, cost when the
+  endpoint reports it) is appended to `triage.jsonl` in the state dir. Off by
+  default.
 - **`read_within` lets a message say when it should be read.** `dispatch` takes
   `read_within` in seconds (0 now, N within N seconds, -1 only with the next
   wake); a `read_within` config key or `MCP_DISPATCH_READ_WITHIN` sets the

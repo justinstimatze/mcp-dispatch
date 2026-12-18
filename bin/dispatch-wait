@@ -70,6 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import dispatch_common as common  # noqa: E402
 import dispatch_fs  # noqa: E402
+import triage  # noqa: E402
 from notify_policy import should_notify  # noqa: E402
 
 # When launched standalone (no live server holding the agent's presence), there's
@@ -417,12 +418,33 @@ def main() -> int:
     # so it still ends the wait immediately.
     reported = _load_reported(agent_id)
     default_rw = _default_read_within(agent_id)
+    cfg = common.load_config()
+    use_triage = triage.enabled_for(cfg, agent_id)
+    # Ids a triage call already ruled "can wait". They stay unread and ride along
+    # on the next real wake; they do not trigger triage again.
+    triaged = triage.load_triaged(agent_id) if use_triage else set()
+    saved_triaged = set(triaged)
     while True:
         hits = _qualifying(dispatch_dir, agent_id, notify_on)
         new = [m for m in hits if str(m.get("id") or "") not in reported]
+        fresh = [m for m in new if str(m.get("id") or "") not in triaged]
         # Wake once the first message is due, and hand over everything pending,
         # so mail that may wait rides along instead of waking the session again.
-        if new and _any_due(new, default_rw):
+        due = [m for m in fresh if _any_due([m], default_rw)]
+        wake = bool(due)
+        if wake and use_triage and not any(triage.bypasses(m) for m in due):
+            if triage.needs_action(cfg, agent_id, due):
+                pass
+            else:
+                triaged |= {str(m.get("id") or "") for m in due}
+                wake = False
+        if use_triage:
+            kept = triaged & {str(m.get("id") or "") for m in hits}
+            if kept != saved_triaged:
+                triage.save_triaged(agent_id, kept)
+                saved_triaged = kept
+            triaged = kept
+        if wake:
             # Keep only ids still pending, so the record never outgrows the inbox.
             _save_reported(agent_id, {str(m.get("id") or "") for m in hits})
             print(_summary(agent_id, notify_on, new))

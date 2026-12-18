@@ -1,0 +1,216 @@
+"""Optional cheap-model triage for dispatch-wait.
+
+When a wake is about to fire, ask a small model whether any of the due messages
+needs the session's attention now. If none does, the waiter keeps waiting and
+the messages ride along on the next real wake. Every failure (no key, timeout,
+HTTP error, unparseable reply, a message the model skipped) means "wake": the
+triage can only ever remove a wake it is confident about.
+
+Works against any OpenAI-compatible /chat/completions endpoint. Standard
+library only. Configuration (top level of the config file):
+
+    triage = false                  # default for every agent
+    triage_model = "vendor/model"
+    triage_base_url = "https://openrouter.ai/api/v1"
+    triage_api_key_env = "OPENROUTER_API_KEY"
+    triage_api_key_file = "~/.config/openrouter/.env"   # optional dotenv file
+    triage_timeout = 10
+    triage_max_tokens = 300
+    [triage_extra]                  # merged into the request body as-is
+    [triage_by_agent]               # per-agent override, like read_within_by_agent
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+import dispatch_common as common
+
+# Keep this byte-identical across calls so provider prefix caching applies;
+# everything that varies goes in the user message.
+SYSTEM_PROMPT = (
+    "You triage messages for a parked coding-agent session that is woken only "
+    "when something needs it. For each message decide act_now: true only if "
+    "the recipient must do something soon (answer a question, make a requested "
+    "change, unblock a sender, react to a failure or a decision that is "
+    "waiting on it). act_now is false for status reports, completed-work "
+    "notices, FYIs, acknowledgements, thanks and anything that can be read at "
+    "the next natural turn. When unsure, answer true. Return one verdict per "
+    "message id."
+)
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdicts": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "act_now": {"type": "boolean"},
+                },
+                "required": ["id", "act_now"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["verdicts"],
+    "additionalProperties": False,
+}
+
+TEXT_CHARS = 600
+MAX_MESSAGES = 10
+
+
+def enabled_for(cfg: dict, agent_id: str) -> bool:
+    """Per-agent switch: the longest matching key of [triage_by_agent] (a key
+    matches the id or "<key>-<pid>") wins, else the top-level `triage`."""
+    if not cfg.get("triage_model"):
+        return False
+    table = cfg.get("triage_by_agent")
+    if isinstance(table, dict):
+        keys = [k for k in table if agent_id == k or agent_id.startswith(f"{k}-")]
+        if keys:
+            return bool(table[max(keys, key=len)])
+    return bool(common.flat(cfg, "triage"))
+
+
+def bypasses(m: dict) -> bool:
+    """Urgent and must_read mail always wakes, with no model in the loop."""
+    return m.get("priority") == "urgent" or bool(m.get("must_read"))
+
+
+def _api_key(cfg: dict) -> str | None:
+    name = str(cfg.get("triage_api_key_env") or "OPENAI_API_KEY")
+    val = os.environ.get(name)
+    if val:
+        return val
+    path = cfg.get("triage_api_key_file")
+    if path:
+        try:
+            for line in Path(os.path.expanduser(str(path))).read_text().splitlines():
+                k, _, v = line.strip().removeprefix("export ").partition("=")
+                if k.strip() == name and v:
+                    return v.strip().strip("\"'")
+        except OSError:
+            pass
+    return None
+
+
+def _payload(msgs: list[dict]) -> str:
+    rows = []
+    for m in msgs:
+        rows.append(
+            {
+                "id": str(m.get("id", "")),
+                "from": m.get("from"),
+                "kind": m.get("kind"),
+                "about": m.get("about"),
+                "priority": m.get("priority"),
+                "text": (m.get("content", "") or "")[:TEXT_CHARS],
+            }
+        )
+    return json.dumps(rows, ensure_ascii=False)
+
+
+def _log(agent_id: str, record: dict) -> None:
+    """Append one decision to triage.jsonl in the state dir. Ids and verdicts
+    only, never message text. Best-effort."""
+    path = common.state_dir() / "triage.jsonl"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "agent": agent_id, **record}
+        with open(path, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def needs_action(cfg: dict, agent_id: str, msgs: list[dict]) -> bool:
+    """True if the session should wake for msgs. Fails open."""
+    msgs = msgs[:MAX_MESSAGES]
+    ids = [str(m.get("id", "")) for m in msgs]
+    t0 = time.monotonic()
+    rec: dict = {"ids": ids, "model": cfg.get("triage_model")}
+    verdicts: dict[str, bool] = {}
+    try:
+        key = _api_key(cfg)
+        if not key:
+            raise RuntimeError("no api key")
+        body = {
+            "model": cfg["triage_model"],
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": _payload(msgs)},
+            ],
+            "max_tokens": int(cfg.get("triage_max_tokens") or 300),
+            "temperature": 0,
+            # API-enforced structured output; no free-text parsing needed.
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "triage", "strict": True, "schema": SCHEMA},
+            },
+        }
+        extra = cfg.get("triage_extra")
+        if isinstance(extra, dict):
+            body.update(extra)
+        base = str(cfg.get("triage_base_url") or "https://api.openai.com/v1").rstrip("/")
+        req = urllib.request.Request(
+            f"{base}/chat/completions",
+            data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            method="POST",
+        )
+        timeout = float(cfg.get("triage_timeout") or 10)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+        usage = data.get("usage") or {}
+        rec["tokens"] = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
+        if usage.get("cost") is not None:
+            rec["cost"] = usage["cost"]
+        content = data["choices"][0]["message"]["content"]
+        # Fallback only if a provider ignored response_format and wrapped the
+        # JSON in prose or a code fence; the schema is the real contract.
+        # start, end = content.find("{"), content.rfind("}")
+        parsed = json.loads(content)
+        for v in parsed["verdicts"]:
+            verdicts[str(v["id"])] = bool(v["act_now"])
+    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:
+        rec["error"] = f"{type(e).__name__}: {e}"[:200]
+    # A message the model did not rule on counts as needing action.
+    rec["verdicts"] = {i: verdicts.get(i, True) for i in ids}
+    wake = any(rec["verdicts"].values())
+    rec["wake"] = wake
+    rec["latency_ms"] = int((time.monotonic() - t0) * 1000)
+    _log(agent_id, rec)
+    return wake
+
+
+def _triaged_path(agent_id: str) -> Path:
+    return common.state_dir() / f"waittriaged-{common.md5_key(agent_id)}.json"
+
+
+def load_triaged(agent_id: str) -> set[str]:
+    try:
+        raw = json.loads(_triaged_path(agent_id).read_text())
+    except (OSError, json.JSONDecodeError):
+        return set()
+    ids = raw.get("triaged") if isinstance(raw, dict) else None
+    return {str(i) for i in ids} if isinstance(ids, list) else set()
+
+
+def save_triaged(agent_id: str, ids: set[str]) -> None:
+    path = _triaged_path(agent_id)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"triaged": sorted(ids)}))
+        os.replace(tmp, path)
+    except OSError:
+        pass

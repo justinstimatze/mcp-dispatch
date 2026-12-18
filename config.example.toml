@@ -100,6 +100,25 @@ default_ttl = 604800  # 7 days
 # [read_within_by_agent]
 # myhub = 900
 #
+# Triage before a wake (default off). When a wake is due, dispatch-wait sends the
+# due messages to a cheap model; if it rules all of them can wait, the waiter keeps
+# sleeping (nothing is acked) and they ride along on the next real wake. Urgent and
+# must_read mail wakes without triage; any error, timeout or missing key wakes too.
+# Each decision is appended to triage.jsonl in the state dir (ids and verdicts only).
+# Any OpenAI-compatible /chat/completions endpoint. Enable per agent, like
+# read_within_by_agent, or for everyone with `triage = true`.
+# triage_model = "vendor/small-model"
+# triage_base_url = "https://openrouter.ai/api/v1"
+# triage_api_key_env = "OPENROUTER_API_KEY"
+# triage_api_key_file = "~/.config/openrouter/.env"   # optional: dotenv file holding that variable
+# triage_timeout = 10
+# triage_max_tokens = 300
+# [triage_extra]   # merged into the request body, e.g. to pin an OpenRouter provider
+# usage = { include = true }
+# provider = { order = ["SomeProvider"], allow_fallbacks = false, data_collection = "deny" }
+# [triage_by_agent]
+# myhub = true
+#
 # auto_arm (default true): when hooks/dispatch-arm.py is wired into SessionStart
 # and Stop, the session keeps a `dispatch-wait` watch running with no human in
 # the loop (the hook nudges the model — only the model can start the wake
