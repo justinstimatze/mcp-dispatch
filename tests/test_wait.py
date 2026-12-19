@@ -382,12 +382,13 @@ class _FakeTriage:
     """Local stand-in for an OpenAI-compatible endpoint. `act` names the message
     ids the fake model rules act_now; everything else is can-wait."""
 
-    def __init__(self, act=(), status=200):
+    def __init__(self, act=(), status=200, null_first=0):
         import http.server
         import threading
 
         outer = self
         self.act, self.status, self.calls = set(act), status, []
+        self.null_left = null_first
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -399,9 +400,13 @@ class _FakeTriage:
                     return
                 rows = json.loads(body["messages"][1]["content"])
                 out = {"verdicts": [{"id": r["id"], "act_now": r["id"] in outer.act} for r in rows]}
+                content = json.dumps(out)
+                if outer.null_left:
+                    outer.null_left -= 1
+                    content = None
                 data = json.dumps(
                     {
-                        "choices": [{"message": {"content": json.dumps(out)}}],
+                        "choices": [{"message": {"content": content}}],
                         "usage": {"prompt_tokens": 100, "completion_tokens": 20, "cost": 0.00001},
                     }
                 ).encode()
@@ -566,6 +571,36 @@ def test_triage_by_agent_switches_it_on_for_one_agent_only(tmp_path):
                        MCP_DISPATCH_CONFIG=cfg, MCP_DISPATCH_NOTIFY_ON="direct", FAKE_TRIAGE_KEY="k")
         out, _ = proc.communicate(timeout=6)
         assert "b2" not in out and len(fake.calls) == 1
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_null_content_retries_once_then_succeeds(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=(), null_first=1)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="plain", mid="n1")
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url), "--max-lifetime", "1.5").communicate(timeout=6)[0]
+        assert len(fake.calls) == 2 and "n1" not in out  # retry produced a real can-wait verdict
+        rec = json.loads((state_dir / "triage.jsonl").read_text().splitlines()[0])
+        assert rec["wake"] is False and "error" not in rec
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_null_content_twice_fails_open_with_clear_log(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=(), null_first=5)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="plain", mid="n2")
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url)).communicate(timeout=6)[0]
+        assert "n2" in out and len(fake.calls) == 2
+        rec = json.loads((state_dir / "triage.jsonl").read_text().splitlines()[0])
+        assert rec["wake"] is True and rec["error"].startswith("empty content")
     finally:
         holder.close()
         fake.close()

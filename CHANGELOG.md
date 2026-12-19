@@ -31,6 +31,7 @@ truth for versions.
   ack, so handling a wake no longer takes a `peek()` turn first.
 
 ### Fixed
+- **Triage retries once on null or empty model content,** then fails open with an `empty content` entry in `triage.jsonl` instead of the generic `TypeError` path.
 - **Idle non-interactive sessions no longer wake every two hours.** Claude Code
   kills a background task in an `sdk-cli` session after two hours at most and
   wakes the model when it does. The Stop hook then asked for a new watch, so the

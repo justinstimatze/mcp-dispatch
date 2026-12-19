@@ -66,6 +66,10 @@ SCHEMA = {
 }
 
 TEXT_CHARS = 600
+
+
+class _EmptyContent(Exception):
+    """The model answered with null or empty message content."""
 MAX_MESSAGES = 10
 
 
@@ -169,21 +173,32 @@ def needs_action(cfg: dict, agent_id: str, msgs: list[dict]) -> bool:
             method="POST",
         )
         timeout = float(cfg.get("triage_timeout") or 10)
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read())
-        usage = data.get("usage") or {}
-        rec["tokens"] = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
-        if usage.get("cost") is not None:
-            rec["cost"] = usage["cost"]
-        content = data["choices"][0]["message"]["content"]
+        content = None
+        for attempt in range(2):
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read())
+            usage = data.get("usage") or {}
+            rec["tokens"] = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
+            if usage.get("cost") is not None:
+                rec["cost"] = usage["cost"]
+            content = data["choices"][0]["message"]["content"]
+            if isinstance(content, str) and content.strip():
+                break
+            # Null or empty content: retry once before failing open.
+            rec["empty_content_attempts"] = attempt + 1
+            content = None
+        if content is None:
+            raise _EmptyContent("model returned null or empty content after one retry")
         # Fallback only if a provider ignored response_format and wrapped the
         # JSON in prose or a code fence; the schema is the real contract.
         # start, end = content.find("{"), content.rfind("}")
         parsed = json.loads(content)
         for v in parsed["verdicts"]:
             verdicts[str(v["id"])] = bool(v["act_now"])
-    except (urllib.error.URLError, OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:
+    except (urllib.error.URLError, OSError, _EmptyContent, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:
         rec["error"] = f"{type(e).__name__}: {e}"[:200]
+        if isinstance(e, _EmptyContent):
+            rec["error"] = f"empty content: {e}"[:200]
     # A message the model did not rule on counts as needing action.
     rec["verdicts"] = {i: verdicts.get(i, True) for i in ids}
     wake = any(rec["verdicts"].values())
