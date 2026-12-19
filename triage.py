@@ -6,7 +6,9 @@ the messages ride along on the next real wake. Every failure (no key, timeout,
 HTTP error, unparseable reply, a message the model skipped) means "wake": the
 triage can only ever remove a wake it is confident about.
 
-Works against any OpenAI-compatible /chat/completions endpoint. Standard
+Works against any OpenAI-compatible /chat/completions endpoint, or, when the
+model id starts with "claude-", the Anthropic Messages API (structured output
+through a forced tool call; the OpenAI-specific keys are then unused). Standard
 library only. Configuration (top level of the config file):
 
     triage = false                  # default for every agent
@@ -16,6 +18,8 @@ library only. Configuration (top level of the config file):
     triage_api_key_file = "~/.config/openrouter/.env"   # optional dotenv file
     triage_timeout = 10
     triage_max_tokens = 300
+    anthropic_key_file = "~/.config/anthropic/.env"     # claude-* models: dotenv
+                                    # file with ANTHROPIC_API_KEY (env wins)
     [triage_extra]                  # merged into the request body as-is
     [triage_by_agent]               # per-agent override, like read_within_by_agent
 """
@@ -91,12 +95,23 @@ def bypasses(m: dict) -> bool:
     return m.get("priority") == "urgent" or bool(m.get("must_read"))
 
 
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+TOOL_NAME = "record_verdicts"
+
+
+def _is_anthropic(cfg: dict) -> bool:
+    return str(cfg.get("triage_model") or "").startswith("claude-")
+
+
 def _api_key(cfg: dict) -> str | None:
-    name = str(cfg.get("triage_api_key_env") or "OPENAI_API_KEY")
+    if _is_anthropic(cfg):
+        name, path = "ANTHROPIC_API_KEY", cfg.get("anthropic_key_file")
+    else:
+        name = str(cfg.get("triage_api_key_env") or "OPENAI_API_KEY")
+        path = cfg.get("triage_api_key_file")
     val = os.environ.get(name)
     if val:
         return val
-    path = cfg.get("triage_api_key_file")
     if path:
         try:
             for line in Path(os.path.expanduser(str(path))).read_text().splitlines():
@@ -137,6 +152,96 @@ def _log(agent_id: str, record: dict) -> None:
         pass
 
 
+def _ask_anthropic(cfg: dict, key: str, msgs: list[dict], timeout: float, rec: dict) -> dict:
+    """Anthropic Messages API; the verdicts come back as a forced tool call."""
+    body = {
+        "model": cfg["triage_model"],
+        "max_tokens": int(cfg.get("triage_max_tokens") or 300),
+        # No temperature: current Claude models reject it as deprecated.
+        "system": [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
+        "messages": [{"role": "user", "content": _payload(msgs)}],
+        "tools": [
+            {
+                "name": TOOL_NAME,
+                "description": "Record one act_now verdict per message id.",
+                "input_schema": SCHEMA,
+            }
+        ],
+        "tool_choice": {"type": "tool", "name": TOOL_NAME},
+    }
+    req = urllib.request.Request(
+        ANTHROPIC_URL,
+        data=json.dumps(body).encode(),
+        headers={
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read())
+    usage = data.get("usage") or {}
+    rec["tokens"] = {
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": usage.get("output_tokens"),
+    }
+    for block in data.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "tool_use":
+            inp = block["input"]
+            if isinstance(inp, dict):
+                return inp
+    raise ValueError("no tool_use block in reply")
+
+
+def _ask_openai(cfg: dict, key: str, msgs: list[dict], timeout: float, rec: dict) -> dict:
+    body = {
+        "model": cfg["triage_model"],
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": _payload(msgs)},
+        ],
+        "max_tokens": int(cfg.get("triage_max_tokens") or 300),
+        "temperature": 0,
+        # API-enforced structured output; no free-text parsing needed.
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "triage", "strict": True, "schema": SCHEMA},
+        },
+    }
+    extra = cfg.get("triage_extra")
+    if isinstance(extra, dict):
+        body.update(extra)
+    base = str(cfg.get("triage_base_url") or "https://api.openai.com/v1").rstrip("/")
+    req = urllib.request.Request(
+        f"{base}/chat/completions",
+        data=json.dumps(body).encode(),
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    content = None
+    for attempt in range(2):
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+        usage = data.get("usage") or {}
+        rec["tokens"] = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
+        if usage.get("cost") is not None:
+            rec["cost"] = usage["cost"]
+        content = data["choices"][0]["message"]["content"]
+        if isinstance(content, str) and content.strip():
+            break
+        # Null or empty content: retry once before failing open.
+        rec["empty_content_attempts"] = attempt + 1
+        content = None
+    if content is None:
+        raise _EmptyContent("model returned null or empty content after one retry")
+    # The schema is the real contract; response_format enforces it API-side.
+    parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError("reply is not a JSON object")
+    return parsed
+
+
 def needs_action(cfg: dict, agent_id: str, msgs: list[dict]) -> bool:
     """True if the session should wake for msgs. Fails open."""
     msgs = msgs[:MAX_MESSAGES]
@@ -148,51 +253,11 @@ def needs_action(cfg: dict, agent_id: str, msgs: list[dict]) -> bool:
         key = _api_key(cfg)
         if not key:
             raise RuntimeError("no api key")
-        body = {
-            "model": cfg["triage_model"],
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": _payload(msgs)},
-            ],
-            "max_tokens": int(cfg.get("triage_max_tokens") or 300),
-            "temperature": 0,
-            # API-enforced structured output; no free-text parsing needed.
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {"name": "triage", "strict": True, "schema": SCHEMA},
-            },
-        }
-        extra = cfg.get("triage_extra")
-        if isinstance(extra, dict):
-            body.update(extra)
-        base = str(cfg.get("triage_base_url") or "https://api.openai.com/v1").rstrip("/")
-        req = urllib.request.Request(
-            f"{base}/chat/completions",
-            data=json.dumps(body).encode(),
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            method="POST",
-        )
         timeout = float(cfg.get("triage_timeout") or 10)
-        content = None
-        for attempt in range(2):
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read())
-            usage = data.get("usage") or {}
-            rec["tokens"] = {k: usage.get(k) for k in ("prompt_tokens", "completion_tokens")}
-            if usage.get("cost") is not None:
-                rec["cost"] = usage["cost"]
-            content = data["choices"][0]["message"]["content"]
-            if isinstance(content, str) and content.strip():
-                break
-            # Null or empty content: retry once before failing open.
-            rec["empty_content_attempts"] = attempt + 1
-            content = None
-        if content is None:
-            raise _EmptyContent("model returned null or empty content after one retry")
-        # Fallback only if a provider ignored response_format and wrapped the
-        # JSON in prose or a code fence; the schema is the real contract.
-        # start, end = content.find("{"), content.rfind("}")
-        parsed = json.loads(content)
+        if _is_anthropic(cfg):
+            parsed = _ask_anthropic(cfg, key, msgs, timeout, rec)
+        else:
+            parsed = _ask_openai(cfg, key, msgs, timeout, rec)
         for v in parsed["verdicts"]:
             verdicts[str(v["id"])] = bool(v["act_now"])
     except (urllib.error.URLError, OSError, _EmptyContent, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:

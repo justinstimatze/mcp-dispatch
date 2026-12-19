@@ -105,12 +105,15 @@ default_ttl = 604800  # 7 days
 # sleeping (nothing is acked) and they ride along on the next real wake. Urgent and
 # must_read mail wakes without triage; any error, timeout or missing key wakes too.
 # Each decision is appended to triage.jsonl in the state dir (ids and verdicts only).
-# Any OpenAI-compatible /chat/completions endpoint. Enable per agent, like
+# Any OpenAI-compatible /chat/completions endpoint, or the Anthropic Messages API when
+# triage_model starts with "claude-" (the base_url/api_key_env/api_key_file/extra keys
+# are then unused). Enable per agent, like
 # read_within_by_agent, or for everyone with `triage = true`.
 # triage_model = "vendor/small-model"
 # triage_base_url = "https://openrouter.ai/api/v1"
 # triage_api_key_env = "OPENROUTER_API_KEY"
 # triage_api_key_file = "~/.config/openrouter/.env"   # optional: dotenv file holding that variable
+# anthropic_key_file = "~/.config/anthropic/.env"   # claude-* models: dotenv file holding ANTHROPIC_API_KEY (the env var wins)
 # triage_timeout = 10
 # triage_max_tokens = 300
 # [triage_extra]   # merged into the request body, e.g. to pin an OpenRouter provider

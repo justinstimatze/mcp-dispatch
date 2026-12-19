@@ -373,7 +373,9 @@ real wake. Urgent and `must_read` messages never go through it, and any failure
 (no key, timeout, bad reply) wakes the session. Each decision is appended to
 `triage.jsonl` in the state dir (`~/.cache/mcp-dispatch` by default) as ids and
 verdicts only, so misclassifications can be audited. Any OpenAI-compatible
-endpoint works; see `config.example.toml` for the keys.
+endpoint works, as does the Anthropic Messages API: a model id starting with
+`claude-` selects it, and the key comes from `ANTHROPIC_API_KEY` or the dotenv
+file named by `anthropic_key_file`. See `config.example.toml` for the keys.
 
 A desktop notification alerts *you*, but the model still won't act until its
 next turn. To wake the **model** on arrival without burning turns on a timer,
