@@ -446,13 +446,13 @@ def test_triage_can_wait_holds_the_wake(tmp_path):
     holder = _hold_presence(dispatch_dir)
     fake = _FakeTriage(act=())
     try:
-        _write_msg(dispatch_dir, "alice", to="alice", content="fyi: merged", mid="t1", kind="fyi")
+        _write_msg(dispatch_dir, "alice", to="alice", content="fyi: merged", mid="t1", kind="status")
         proc = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url), "--max-lifetime", "1.5")
         out, _ = proc.communicate(timeout=6)
         assert "t1" not in out and "within" in out
         assert len(fake.calls) == 1
         rows = json.loads(fake.calls[0]["messages"][1]["content"])
-        assert rows[0]["id"] == "t1" and rows[0]["kind"] == "fyi" and rows[0]["text"] == "fyi: merged"
+        assert rows[0]["id"] == "t1" and rows[0]["kind"] == "status" and rows[0]["text"] == "fyi: merged"
         assert fake.calls[0]["response_format"]["json_schema"]["strict"] is True
         log = [json.loads(l) for l in (state_dir / "triage.jsonl").read_text().splitlines()]
         assert log[0]["wake"] is False and log[0]["verdicts"] == {"t1": False}
@@ -639,3 +639,33 @@ def test_triage_holds_rest_and_keeps_it_unread_with_bypass_present(tmp_path):
     finally:
         holder.close()
         fake.close()
+
+
+def test_fyi_kind_never_wakes_but_urgent_and_must_read_fyi_do(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="note", mid="f1", kind="fyi")
+        cfg = tmp_path / "none.toml"
+        cfg.write_text("")
+        env = dict(MCP_DISPATCH_CONFIG=str(cfg), MCP_DISPATCH_NOTIFY_ON="direct")
+        out = _launch(dispatch_dir, state_dir, "--max-lifetime", "1.5", **env).communicate(timeout=6)[0]
+        assert "f1" not in out and "within" in out
+        _write_msg(dispatch_dir, "alice", to="alice", content="must", mid="f2", kind="fyi", must_read=True)
+        out = _launch(dispatch_dir, state_dir, **env).communicate(timeout=6)[0]
+        assert "f2" in out and "f1" in out  # must_read fyi wakes; plain fyi rides along
+    finally:
+        holder.close()
+
+
+def test_fyi_urgent_wakes(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="x", mid="f3", kind="fyi", priority="urgent")
+        cfg = tmp_path / "none.toml"
+        cfg.write_text("")
+        out = _launch(dispatch_dir, state_dir, MCP_DISPATCH_CONFIG=str(cfg), MCP_DISPATCH_NOTIFY_ON="direct").communicate(timeout=6)[0]
+        assert "f3" in out
+    finally:
+        holder.close()

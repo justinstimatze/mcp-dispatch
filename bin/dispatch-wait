@@ -173,6 +173,15 @@ def _any_due(msgs: list[dict], default: int) -> bool:
     return any((d := _due(m, default)) is not None and now >= d for m in msgs)
 
 
+def _fyi_only(m: dict) -> bool:
+    """A kind=fyi message that is neither urgent nor must_read never wakes."""
+    return (
+        m.get("kind") == "fyi"
+        and m.get("priority") != "urgent"
+        and not m.get("must_read")
+    )
+
+
 def _qualifying(dispatch_dir: Path, agent_id: str, notify_on: str) -> list[dict]:
     """Unread, unexpired messages in this agent's inbox that the policy notifies on."""
     inbox = dispatch_dir / agent_id
@@ -430,7 +439,9 @@ def main() -> int:
         fresh = [m for m in new if str(m.get("id") or "") not in triaged]
         # Wake once the first message is due, and hand over everything pending,
         # so mail that may wait rides along instead of waking the session again.
-        due = [m for m in fresh if _any_due([m], default_rw)]
+        # kind=fyi never wakes on its own (urgent and must_read still do); it
+        # rides along on the next wake or a piggyback read.
+        due = [m for m in fresh if not _fyi_only(m) and _any_due([m], default_rw)]
         wake = bool(due)
         if wake and use_triage:
             # Urgent/must_read mail wakes on its own merit; the rest of the
