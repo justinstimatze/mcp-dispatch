@@ -784,6 +784,15 @@ def _inherit_orphan_inbox(agent_id: str) -> int:
     base = m.group("base")
     sibling = re.compile(rf"^{re.escape(base)}-\d+$")
     mine = DISPATCH_DIR / agent_id
+    # A broadcast lands once in every inbox, so several dead siblings can each
+    # hold a copy of the same message: adopt it once. Mail I sent myself (my own
+    # broadcast, left in a predecessor's inbox) is not mail for me.
+    held: set[str] = set()
+    for f in mine.glob("*.json") if mine.is_dir() else ():
+        try:
+            held.add(json.loads(f.read_text()).get("id"))
+        except (json.JSONDecodeError, OSError):
+            continue
     moved = 0
     for d in sorted(DISPATCH_DIR.iterdir()):
         if not d.is_dir() or d.name == agent_id:
@@ -806,6 +815,8 @@ def _inherit_orphan_inbox(agent_id: str) -> int:
                 continue
             if msg.get("state", "pending") != "pending":
                 continue
+            if msg.get("id") in held or msg.get("from") == agent_id:
+                continue
             dest = mine / f.name
             try:
                 os.replace(f, dest)  # atomic claim; loser of a race gets ENOENT
@@ -815,6 +826,7 @@ def _inherit_orphan_inbox(agent_id: str) -> int:
             # leaves the message readable in its new inbox rather than half-moved.
             msg["_inherited_from"] = d.name
             _atomic_write(dest, msg)
+            held.add(msg.get("id"))
             moved += 1
     return moved
 
@@ -2173,13 +2185,16 @@ def ack_tool(
             try:
                 msg = json.loads(f.read_text())
                 if msg.get("id") == msg_id:
+                    # No break: an inbox can hold more than one copy of an id
+                    # (adopted from several dead siblings before dedup existed),
+                    # and acking must clear every one.
                     f.unlink()
-                    acked += 1
                     found = True
-                    break
             except (json.JSONDecodeError, OSError):
                 continue
-        if not found:
+        if found:
+            acked += 1
+        else:
             not_found.append(msg_id)
 
     result = {

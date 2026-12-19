@@ -302,3 +302,41 @@ def test_default_mode_still_refuses_a_foreign_uid_regardless_of_perms(server_fac
     time.sleep(0.2)
     assert s._read_inbox("defn-999") == []
     assert list((dd / "defn").glob("*.json"))
+
+
+def test_a_broadcast_held_by_several_dead_siblings_is_adopted_once(server_factory):
+    dd = server_factory.dispatch_dir
+    dd.mkdir(parents=True, exist_ok=True)
+    _plant(dd, "proj-111", mid="msg-all")
+    time.sleep(0.002)  # distinct filenames, as two real deliveries would have
+    _plant(dd, "proj-112", mid="msg-all")
+
+    s = server_factory("proj-222")
+    assert [m["id"] for m in s._read_inbox("proj-222")] == ["msg-all"]
+
+
+def test_my_own_broadcast_is_not_inherited_back(server_factory):
+    dd = server_factory.dispatch_dir
+    inbox = dd / "proj-111"
+    inbox.mkdir(parents=True, exist_ok=True)
+    msg = {"id": "msg-mine", "from": "proj-222", "to": "all", "content": "fyi",
+           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "state": "pending"}
+    (inbox / "1-proj-222-msg-mine.json").write_text(json.dumps(msg))
+
+    s = server_factory("proj-222")
+    assert s._read_inbox("proj-222") == []
+
+
+def test_ack_clears_every_copy_of_an_id(server_factory):
+    dd = server_factory.dispatch_dir
+    s = server_factory("proj-222")
+    inbox = dd / "proj-222"
+    inbox.mkdir(parents=True, exist_ok=True)
+    for n in (1, 2):
+        msg = {"id": "msg-dup", "from": "bob", "to": "all", "content": "x",
+               "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "state": "pending"}
+        (inbox / f"{n}-bob-msg-dup.json").write_text(json.dumps(msg))
+
+    out = s.ack_tool(["msg-dup"])
+    assert out["acked"] == 1 and out["not_found"] is None
+    assert not list(inbox.glob("*.json"))
