@@ -1389,7 +1389,7 @@ def _cut_for_delivery(clean: dict) -> None:
     content = clean.get("content")
     if not isinstance(content, str):
         return
-    if not _will_cut(len(content), clean.get("must_read"), clean.get("priority")):
+    if not _will_cut(len(content), bool(clean.get("must_read")), clean.get("priority")):
         return
     clean["content"] = _clip(content, DELIVER_MAX_CHARS, str(clean.get("id", "")))
     clean["truncated_from"] = len(content)

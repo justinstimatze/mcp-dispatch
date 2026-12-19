@@ -402,7 +402,7 @@ def session_frozen(pid: object) -> bool:
     Any read failure answers False, so a session is never hidden by guesswork.
     """
     try:
-        line = Path(f"/proc/{int(pid)}/cgroup").read_text().splitlines()[0]
+        line = Path(f"/proc/{int(str(pid))}/cgroup").read_text().splitlines()[0]
         rel = line.split("::", 1)[1].strip()
         events = Path("/sys/fs/cgroup" + rel, "cgroup.events").read_text()
     except (OSError, ValueError, IndexError, TypeError):
