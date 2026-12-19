@@ -432,12 +432,16 @@ def main() -> int:
         # so mail that may wait rides along instead of waking the session again.
         due = [m for m in fresh if _any_due([m], default_rw)]
         wake = bool(due)
-        if wake and use_triage and not any(triage.bypasses(m) for m in due):
-            if triage.needs_action(cfg, agent_id, due):
-                pass
-            else:
-                triaged |= {str(m.get("id") or "") for m in due}
-                wake = False
+        if wake and use_triage:
+            # Urgent/must_read mail wakes on its own merit; the rest of the
+            # batch still goes through triage. Held ids stay unread.
+            rest = [m for m in due if not triage.bypasses(m)]
+            if rest:
+                if triage.needs_action(cfg, agent_id, rest):
+                    wake = True
+                else:
+                    triaged |= {str(m.get("id") or "") for m in rest}
+                    wake = len(rest) != len(due)
         if use_triage:
             kept = triaged & {str(m.get("id") or "") for m in hits}
             if kept != saved_triaged:

@@ -604,3 +604,38 @@ def test_triage_null_content_twice_fails_open_with_clear_log(tmp_path):
     finally:
         holder.close()
         fake.close()
+
+
+def test_triage_bypass_message_does_not_skip_triage_of_the_rest(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="plain", mid="b1")
+        _write_msg(dispatch_dir, "alice", to="alice", content="boom", mid="b2", priority="urgent")
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url)).communicate(timeout=6)[0]
+        assert "b2" in out and "b1" in out  # urgent wakes; held mail rides along
+        assert len(fake.calls) == 1
+        rows = json.loads(fake.calls[0]["messages"][1]["content"])
+        assert [r["id"] for r in rows] == ["b1"]  # only the non-bypass mail was triaged
+        assert json.loads((state_dir / "triage.jsonl").read_text().splitlines()[0])["wake"] is False
+    finally:
+        holder.close()
+        fake.close()
+
+
+def test_triage_holds_rest_and_keeps_it_unread_with_bypass_present(tmp_path):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="plain", mid="h1")
+        _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url), "--max-lifetime", "1").communicate(timeout=6)
+        files = list((dispatch_dir / "alice").glob("*.json"))
+        assert json.loads(files[0].read_text())["state"] == "pending"
+        _write_msg(dispatch_dir, "alice", to="alice", content="must", mid="h2", must_read=True)
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url)).communicate(timeout=6)[0]
+        assert "h2" in out and "h1" in out
+    finally:
+        holder.close()
+        fake.close()

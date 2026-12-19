@@ -31,6 +31,7 @@ truth for versions.
   ack, so handling a wake no longer takes a `peek()` turn first.
 
 ### Fixed
+- **An urgent or `must_read` message no longer skips triage for the rest of its batch.** The bypass message wakes on its own merit; the other due messages are still triaged and, if held, stay unread and ride along.
 - **Triage retries once on null or empty model content,** then fails open with an `empty content` entry in `triage.jsonl` instead of the generic `TypeError` path.
 - **Idle non-interactive sessions no longer wake every two hours.** Claude Code
   kills a background task in an `sdk-cli` session after two hours at most and
