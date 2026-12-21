@@ -1865,6 +1865,8 @@ mcp = FastMCP("dispatch", instructions=_instructions)
 
 @mcp.tool(
     name="dispatch",
+    # Loaded upfront: called on most wakes, and a deferred tool costs a ToolSearch call first.
+    meta={"anthropic/alwaysLoad": True},
     description=(
         "Send a message to a target: one agent (its id), a channel ('#name', "
         "delivered to current subscribers), or 'all'. "
@@ -2107,6 +2109,8 @@ def _expired_fields(receipts: list[dict]) -> dict:
 
 @mcp.tool(
     name="peek",
+    # Loaded upfront: called on most wakes, and a deferred tool costs a ToolSearch call first.
+    meta={"anthropic/alwaysLoad": True},
     description=(
         "Read incoming messages without deleting them. Fields at their default "
         "(priority normal, must_read false, no payload/thread_id/reply_to, the "
@@ -2165,6 +2169,8 @@ def peek_tool(
 
 @mcp.tool(
     name="ack",
+    # Loaded upfront: called on most wakes, and a deferred tool costs a ToolSearch call first.
+    meta={"anthropic/alwaysLoad": True},
     description=(
         "Acknowledge and delete messages by their IDs. "
         "This is the only way to permanently remove messages from your inbox "
