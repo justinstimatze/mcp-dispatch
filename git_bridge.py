@@ -102,6 +102,7 @@ class GitBridge:
         first_run = not self._ledger_path.exists()
         # Its existence is what tells send_message a bridge is here to drain it.
         (self.dispatch_dir / dispatch_fs.OUTBOX).mkdir(parents=True, exist_ok=True)
+        self._unpushed = False  # commits in the clone that the remote may not have
         self._ledger = self._load_ledger()
         if first_run:
             self._seed_ledger_from_backlog()
@@ -169,8 +170,9 @@ class GitBridge:
             self._reader.push()
             return True
         except Exception as e:  # noqa: BLE001 - startup best-effort; real pushes retry
+            self._unpushed = True
             print(
-                f"[gitsync] startup catch-up push failed (will retry on next send): {e}",
+                f"[gitsync] startup catch-up push failed (will retry): {e}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -238,8 +240,13 @@ class GitBridge:
         for f in queued:
             f.unlink(missing_ok=True)
         if published:
-            if self.remote:
-                self._reader.push()
+            self._unpushed = True
+        # Not `if published`: a push that failed has to be tried again even when
+        # nothing new was sent, or mail written during an outage waits for the next
+        # message or a restart.
+        if self._unpushed and self.remote:
+            self._reader.push()
+            self._unpushed = False
         return published
 
     def _publish_one(self, msg: dict) -> bool:

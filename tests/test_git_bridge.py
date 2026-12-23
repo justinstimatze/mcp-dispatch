@@ -203,6 +203,20 @@ def test_flush_pending_recovers_frozen_remote(tmp_path):
     assert [m["content"] for m in _inbox_files(dir_b, "bob")] == ["before outage", "during outage"]
 
 
+def test_push_that_failed_is_retried_without_new_mail(hosts, tmp_path):
+    """The remote is down when the mail goes out and comes back before anything
+    else is sent. The daemon must not wait for a restart or the next message."""
+    bare, gone = tmp_path / "bus.git", tmp_path / "bus.gone"
+    bare.rename(gone)
+    _local_dm(hosts.dir_a, "alice", "bob", "sent into an outage")
+    assert hosts.a.tick_guarded() is False
+
+    gone.rename(bare)
+    hosts.a.tick()
+    hosts.b.tick()
+    assert [m["content"] for m in _inbox_files(hosts.dir_b, "bob")] == ["sent into an outage"]
+
+
 def test_dm_crosses_hosts(hosts):
     _local_dm(hosts.dir_a, "alice", "bob", "hello bob")
     hosts.a.tick()  # outbound: publish to git (bob not live-local on A)
