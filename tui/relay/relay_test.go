@@ -232,6 +232,31 @@ func TestSendChannelFansOutToLiveSubscribers(t *testing.T) {
 	}
 }
 
+func TestSendChannelQueuesForTheBridge(t *testing.T) {
+	relay := t.TempDir()
+	send := func() {
+		t.Helper()
+		if _, err := Send(relay, "justin", "#eng", "anyone?", Snapshot{}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queued := func() int {
+		files, _ := filepath.Glob(filepath.Join(relay, ".outbox", "*.json"))
+		return len(files)
+	}
+	send() // no bridge on this host: nothing to queue for
+	if n := queued(); n != 0 {
+		t.Fatalf("queued %d posts with no bridge, want 0", n)
+	}
+	if err := os.Mkdir(filepath.Join(relay, ".outbox"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	send() // no local subscriber, but a bridge is here
+	if n := queued(); n != 1 {
+		t.Fatalf("queued %d posts, want 1", n)
+	}
+}
+
 func TestSendRejectsBadTarget(t *testing.T) {
 	if _, err := Send(t.TempDir(), "console-1", "../escape", "x", Snapshot{}, "normal"); err == nil {
 		t.Fatal("path-traversal target must be rejected")

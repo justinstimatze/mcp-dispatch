@@ -563,6 +563,17 @@ func Send(relay, from, target, content string, snap Snapshot, priority string) (
 			return 0, err
 		}
 	}
+	// Mirrors dispatch_fs.send_message: a channel post also goes to the git
+	// bridge's outbox, or one with no subscriber here would never leave the host.
+	// The bridge makes the directory; without one there is nothing to queue for.
+	if strings.HasPrefix(target, "#") {
+		outbox := filepath.Join(relay, ".outbox")
+		if fi, err := os.Stat(outbox); err == nil && fi.IsDir() {
+			if err := atomicWrite(filepath.Join(outbox, messageFilename(from)), msg); err != nil {
+				return len(targets), err
+			}
+		}
+	}
 	return len(targets), nil
 }
 

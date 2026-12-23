@@ -31,6 +31,8 @@ truth for versions.
   ack, so handling a wake no longer takes a `peek()` turn first.
 
 ### Fixed
+- **A channel post reaches other hosts even when nobody on the sender's host subscribes.** Such a post was written to no inbox, and the git bridge finds mail by scanning inboxes, so it never left. It now also goes to `.outbox/`, from the MCP tool, `dispatch-send`, the TUI and the IRC gateway alike. A subscriber who acks before the sync no longer gets the post a second time either.
+- **`dispatch-gitsync init` no longer mistakes a comment containing `[git]` for a `[git]` section.** It skipped writing the config and then failed for want of a clone path. A config that isn't valid TOML is now reported and left alone.
 - **`kind=fyi` mail never wakes `dispatch-wait`** unless it is urgent or `must_read`; it waits for the next natural read.
 - **An urgent or `must_read` message no longer skips triage for the rest of its batch.** The bypass message wakes on its own merit; the other due messages are still triaged and, if held, stay unread and ride along.
 - **Triage retries once on null or empty model content,** then fails open with an `empty content` entry in `triage.jsonl` instead of the generic `TypeError` path.

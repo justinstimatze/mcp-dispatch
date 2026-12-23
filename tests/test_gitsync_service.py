@@ -17,6 +17,7 @@ import importlib.util
 import subprocess
 import sys
 import time
+import tomllib
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
@@ -456,6 +457,44 @@ def test_init_service_is_one_command_and_rerunnable(tmp_path):
     second = once()  # idempotent: no clobbered config, no duplicate [git] block
     assert cfg.read_text().count("[git]") == 1
     assert "already has a [git] section" in second.stdout
+
+
+def test_init_is_not_fooled_by_a_comment_naming_the_section(tmp_path):
+    """A config comment containing "[git]" is not a [git] section. Taking it for
+    one left the config unwritten, and the service half then found no clone."""
+    bus = tmp_path / "bus"
+    bus.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(bus)], check=True)
+    (tmp_path / "messages").mkdir()
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(
+        f'# cross-host settings go under [git]\ndispatch_dir = "{tmp_path / "messages"}"\n'
+    )
+    proc = subprocess.run(
+        [sys.executable, str(GITSYNC), "init", str(bus), "--service", "--dry-run"],
+        capture_output=True,
+        text=True,
+        env={"MCP_DISPATCH_CONFIG": str(cfg), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+    )
+    assert "already has a [git] section" not in proc.stdout
+    assert "no git clone configured" not in proc.stdout
+    assert tomllib.loads(cfg.read_text())["git"]["repo_dir"] == str(bus)
+
+
+def test_init_leaves_an_unparseable_config_alone(tmp_path):
+    bus = tmp_path / "bus"
+    bus.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main", str(bus)], check=True)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("dispatch_dir = \n")
+    proc = subprocess.run(
+        [sys.executable, str(GITSYNC), "init", str(bus)],
+        capture_output=True,
+        text=True,
+        env={"MCP_DISPATCH_CONFIG": str(cfg), "HOME": str(tmp_path), "PATH": "/usr/bin:/bin"},
+    )
+    assert "not valid TOML" in proc.stdout
+    assert cfg.read_text() == "dispatch_dir = \n"
 
 
 def test_dry_run_refuses_without_systemd(tmp_path, monkeypatch):

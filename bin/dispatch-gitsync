@@ -39,6 +39,7 @@ import os
 import subprocess  # nosec B404 - argv-only calls to `git`/`systemctl`, never a shell
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 # git_bridge.py, dispatch_fs.py and dispatch_common.py live at the repo root.
@@ -248,7 +249,13 @@ def _write_git_config(repo_dir: Path, remote: str) -> None:
     cfgp = _config_path()
     cfgp.parent.mkdir(parents=True, exist_ok=True)
     text = cfgp.read_text() if cfgp.exists() else ""
-    if "[git]" in text:
+    try:
+        existing = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        # Appending to a file nothing can parse would only bury the real error.
+        print(f"[gitsync] {cfgp} is not valid TOML ({e}). Fix it, then re-run init.")
+        return
+    if "git" in existing:
         print(
             f"[gitsync] {cfgp} already has a [git] section — not clobbering it. "
             f'Ensure: repo_dir = "{repo_dir}", remote = "{remote}", enabled = true.'

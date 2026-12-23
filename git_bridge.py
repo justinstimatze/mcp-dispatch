@@ -14,15 +14,14 @@ message wakes a parked session through the identical path a local one does.
 
 Each ``tick()`` runs two passes:
 
-- **outbound** — scan local inboxes, publish not-yet-mirrored messages to the
-  *sender's* git lane (one record per logical message), then one push.
+- **outbound** — scan local inboxes and the channel outbox, publish not-yet-mirrored
+  messages to the *sender's* git lane (one record per logical message), then one push.
 - **inbound** — drain new git records and materialize each into the right local
   inbox(es), skipping anything already present (the dedup guard).
 
 Two guards keep it from looping: outbound skips files tagged ``_via:"git"`` (they
-arrived over git); inbound skips a record whose original ``msg-id`` is already in
-the recipient inbox (on the sender's own host that's the local original, so the
-daemon never re-delivers what it just published).
+arrived over git); inbound skips a record this host published itself (its id is in
+the ledger) and one whose ``msg-id`` is already in the recipient inbox.
 """
 
 from __future__ import annotations
@@ -101,6 +100,8 @@ class GitBridge:
         # construction (daemon start) bridge. Captured at __init__ so a message that
         # lands between start and the first tick still counts as new.
         first_run = not self._ledger_path.exists()
+        # Its existence is what tells send_message a bridge is here to drain it.
+        (self.dispatch_dir / dispatch_fs.OUTBOX).mkdir(parents=True, exist_ok=True)
         self._ledger = self._load_ledger()
         if first_run:
             self._seed_ledger_from_backlog()
@@ -184,7 +185,8 @@ class GitBridge:
     # -- outbound: local inbox -> git lane ----------------------------------
 
     def _local_messages(self):
-        """Yield each locally-originated inbox message dict, across every inbox,
+        """Yield each locally-originated message dict, across every inbox and the
+        channel outbox (last, so a post also in an inbox is seen there first),
         skipping anything tagged with a bridge provenance (dispatch_fs.BRIDGED_VIA_TAGS
         — currently "git" and "native-bridge"). The single scan both ``_outbound``
         and the first-run ``_seed_ledger_from_backlog`` share, so their skip logic
@@ -196,7 +198,7 @@ class GitBridge:
         native-bridge-origin message here would silently launder its
         untrusted-provenance tag into an ordinary cross-host DM on every other host.
         """
-        for inbox in self._inbox_dirs():
+        for inbox in [*self._inbox_dirs(), self.dispatch_dir / dispatch_fs.OUTBOX]:
             for f in sorted(inbox.glob("*.json")):
                 try:
                     msg = json.loads(f.read_text())
@@ -217,6 +219,8 @@ class GitBridge:
     def _outbound(self) -> int:
         """Publish new local messages to git. Returns how many were sent."""
         published = 0
+        # Listed before the scan: a post that lands during it stays for next time.
+        queued = list((self.dispatch_dir / dispatch_fs.OUTBOX).glob("*.json"))
         for msg in self._local_messages():
             mid = msg.get("id")
             if not mid or mid in self._ledger:
@@ -227,8 +231,13 @@ class GitBridge:
             if self._publish_one(msg):
                 published += 1
             self._ledger[mid] = time.time()
-        if published:
+        if published or queued:
             self._save_ledger()
+        # Safe before the push: the record is committed to the local clone by now,
+        # and flush_pending recovers a commit that never got pushed.
+        for f in queued:
+            f.unlink(missing_ok=True)
+        if published:
             if self.remote:
                 self._reader.push()
         return published
@@ -272,6 +281,10 @@ class GitBridge:
             if not isinstance(body, dict):
                 continue  # only cleartext message bodies are deliverable in v1
             mid = body.get("id")
+            if mid and mid in self._ledger:
+                # Sent from this host, so local delivery already happened. The inbox
+                # check below misses a copy that was acked (deleted) before the sync.
+                continue
             for rcpt in self._recipients(env):
                 if not ID_RE.match(rcpt):
                     continue

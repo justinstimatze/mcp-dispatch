@@ -31,6 +31,11 @@ from typing import Any
 # \Z (not $) anchors the absolute end — $ would also match before a trailing newline.
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\Z")
 
+# Where a channel post waits for the git bridge. The bridge finds mail by scanning
+# inboxes, and a post nobody on this host subscribes to is written to none, so it
+# needs somewhere of its own. Dot-named, so no inbox scan mistakes it for an agent.
+OUTBOX = ".outbox"
+
 # A dynamic-mode id is `<nick>-<pid>`. The nick is the durable half.
 PID_SUFFIX_RE = re.compile(r"^(?P<nick>.+)-\d+$")
 
@@ -430,6 +435,12 @@ def send_message(
         delivered = [aid for aid in channel_subscribers(dispatch_dir, channel) if aid != from_id]
         for target in delivered:
             _deliver_one(target)
+        # Subscribers on other hosts are the bridge's business, and this is how it
+        # hears of the post. The bridge creates the directory, so a host that is
+        # not on a bus never collects copies.
+        outbox = dispatch_dir / OUTBOX
+        if outbox.is_dir():
+            atomic_write(outbox / message_filename(from_id), msg)
     else:
         _validate_target(to)
         # A nick is not an inbox: `publicai` names a teammate whose live sessions
