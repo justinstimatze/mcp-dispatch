@@ -1,6 +1,7 @@
 # Git-backed transport for mcp-dispatch (design)
 
-This document is a design / RFC and is not implemented. mcp-dispatch owns this
+This began as a design document. The transport is implemented (`git_transport.py`,
+`git_bridge.py`, `bin/dispatch-gitsync`); where the two differ, the code is right. mcp-dispatch owns this
 transport (decided); ettle (and other coordination layers) consume it (see "Ownership").
 
 ## Goal & non-goals
