@@ -987,9 +987,11 @@ so it's safe to run repeatedly.
 The git **wire format** (an 11-field JSONL envelope + lane layout) is the
 cross-language contract — see [`docs/git-transport.md`](docs/git-transport.md).
 The canonical Go implementation is [`leat`](https://github.com/justinstimatze/leat).
-Cross-host **channel** membership currently relies on a local subscriber to carry
-a post onto git (shared presence across hosts is a later step); **DMs** bridge
-unconditionally.
+A **channel** post crosses whether or not anyone on the sender's host subscribes:
+it also goes into `.outbox/` in the relay directory, which the bridge creates and
+drains. On the receiving host it reaches whoever is subscribed when the sync runs,
+the same rule as a local post, so a session that is down at that moment misses it.
+`queued_to` lists local inboxes only and says nothing about other hosts.
 
 ### Cross-host agents can't hear each other?
 

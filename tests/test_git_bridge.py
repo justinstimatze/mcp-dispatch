@@ -257,6 +257,91 @@ def test_channel_fans_out_to_remote_subscribers(hosts):
         assert got[0]["_via"] == "git"
 
 
+# ── channels with nobody listening on the sender's host ──────────────────────
+#
+# These go through dispatch_fs.send_message, the real send path, rather than
+# _local_channel: the gap was that a post with no local subscriber is written to
+# no inbox, and a helper that writes inbox files by hand cannot show that.
+
+
+def _send(dispatch_dir: Path, frm: str, to: str, content: str) -> dict:
+    return dispatch_fs.send_message(
+        dispatch_dir,
+        frm,
+        to,
+        content,
+        dynamic_mode=True,
+        agent_ids=[],
+        max_message_bytes=65536,
+        default_ttl=604800,
+    )
+
+
+def test_channel_crosses_with_no_local_subscriber(hosts):
+    _live_presence(hosts.holds, hosts.dir_b, "carol", channels=["eng"])
+
+    sent = _send(hosts.dir_a, "alice", "#eng", "anyone over there?")
+    assert sent["queued_to"] == []  # nobody on this host is listening
+    hosts.a.tick()
+    hosts.b.tick()
+
+    assert [m["content"] for m in _inbox_files(hosts.dir_b, "carol")] == ["anyone over there?"]
+
+
+def test_channel_with_a_local_subscriber_crosses_once(hosts):
+    # The post is now in two places on host A: frank's inbox and the outbox.
+    _live_presence(hosts.holds, hosts.dir_a, "frank", channels=["eng"])
+    _live_presence(hosts.holds, hosts.dir_b, "carol", channels=["eng"])
+
+    _send(hosts.dir_a, "alice", "#eng", "once each")
+    for _ in range(2):
+        hosts.a.tick()
+        hosts.b.tick()
+
+    assert len(_inbox_files(hosts.dir_a, "frank")) == 1
+    assert len(_inbox_files(hosts.dir_b, "carol")) == 1
+
+
+def test_channel_post_acked_before_the_sync_is_not_redelivered(hosts):
+    """frank acks (which deletes his copy) before the bridge runs. The post must
+    still cross, and reading it back from git must not hand frank a second copy."""
+    _live_presence(hosts.holds, hosts.dir_a, "frank", channels=["eng"])
+    _live_presence(hosts.holds, hosts.dir_b, "carol", channels=["eng"])
+
+    _send(hosts.dir_a, "alice", "#eng", "quick one")
+    for f in (hosts.dir_a / "frank").glob("*.json"):
+        f.unlink()
+    hosts.a.tick()
+    hosts.b.tick()
+
+    assert len(_inbox_files(hosts.dir_b, "carol")) == 1
+    assert _inbox_files(hosts.dir_a, "frank") == []
+
+
+def test_channel_post_made_while_the_bridge_is_down_crosses_later(hosts):
+    _live_presence(hosts.holds, hosts.dir_b, "carol", channels=["eng"])
+    _send(hosts.dir_a, "alice", "#eng", "sent during the gap")
+
+    GitBridge(hosts.dir_a, hosts.repo_a, remote="origin").tick()  # a restarted daemon
+    hosts.b.tick()
+
+    assert [m["content"] for m in _inbox_files(hosts.dir_b, "carol")] == ["sent during the gap"]
+
+
+def test_outbox_is_emptied_once_published(hosts):
+    _send(hosts.dir_a, "alice", "#eng", "hello")
+    outbox = hosts.dir_a / dispatch_fs.OUTBOX
+    assert len(list(outbox.glob("*.json"))) == 1
+    hosts.a.tick()
+    assert list(outbox.glob("*.json")) == []
+
+
+def test_no_outbox_without_a_bridge(tmp_path):
+    # A host that never joined the bus must not collect copies nobody will drain.
+    _send(tmp_path, "alice", "#eng", "local only")
+    assert not (tmp_path / dispatch_fs.OUTBOX).exists()
+
+
 def test_remote_only_keeps_live_local_dm_off_git(hosts):
     # bob is live-local on host A: under the default mirror=remote-only the local
     # bus already delivered, so nothing should reach git / host B.
