@@ -454,7 +454,7 @@ def test_triage_can_wait_holds_the_wake(tmp_path):
         rows = json.loads(fake.calls[0]["messages"][1]["content"])
         assert rows[0]["id"] == "t1" and rows[0]["kind"] == "status" and rows[0]["text"] == "fyi: merged"
         assert fake.calls[0]["response_format"]["json_schema"]["strict"] is True
-        log = [json.loads(l) for l in (state_dir / "triage.jsonl").read_text().splitlines()]
+        log = [json.loads(line) for line in (state_dir / "triage.jsonl").read_text().splitlines()]
         assert log[0]["wake"] is False and log[0]["verdicts"] == {"t1": False}
         assert log[0]["tokens"]["prompt_tokens"] == 100 and log[0]["cost"] == 0.00001
         assert "fyi: merged" not in json.dumps(log)  # ids and verdicts only

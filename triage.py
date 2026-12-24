@@ -145,7 +145,8 @@ def _log(agent_id: str, record: dict) -> None:
     path = common.state_dir() / "triage.jsonl"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "agent": agent_id, **record}
+        ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        rec = {"ts": ts, "agent": agent_id, **record}
         with open(path, "a") as f:
             f.write(json.dumps(rec) + "\n")
     except OSError:
@@ -260,7 +261,16 @@ def needs_action(cfg: dict, agent_id: str, msgs: list[dict]) -> bool:
             parsed = _ask_openai(cfg, key, msgs, timeout, rec)
         for v in parsed["verdicts"]:
             verdicts[str(v["id"])] = bool(v["act_now"])
-    except (urllib.error.URLError, OSError, _EmptyContent, ValueError, KeyError, IndexError, TypeError, RuntimeError) as e:
+    except (
+        urllib.error.URLError,
+        OSError,
+        _EmptyContent,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+        RuntimeError,
+    ) as e:
         rec["error"] = f"{type(e).__name__}: {e}"[:200]
         if isinstance(e, _EmptyContent):
             rec["error"] = f"empty content: {e}"[:200]
