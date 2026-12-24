@@ -74,6 +74,8 @@ TEXT_CHARS = 600
 
 class _EmptyContent(Exception):
     """The model answered with null or empty message content."""
+
+
 MAX_MESSAGES = 10
 
 
@@ -91,8 +93,13 @@ def enabled_for(cfg: dict, agent_id: str) -> bool:
 
 
 def bypasses(m: dict) -> bool:
-    """Urgent and must_read mail always wakes, with no model in the loop."""
-    return m.get("priority") == "urgent" or bool(m.get("must_read"))
+    """Mail the sender marked as needing the recipient (urgent, must_read, or an
+    ask, decision or conflict) always wakes, with no model in the loop."""
+    return (
+        m.get("priority") == "urgent"
+        or bool(m.get("must_read"))
+        or m.get("kind") in ("ask", "decision", "conflict")
+    )
 
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"

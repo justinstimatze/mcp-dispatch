@@ -369,8 +369,9 @@ turns, and many wakes are FYIs. With triage on, `dispatch-wait` sends the due
 messages (sender, kind, about, priority, first 600 characters) to a cheap model
 at the moment a wake would fire. If the model rules every one can wait, the
 waiter stays asleep, acks nothing, and the held messages ride along on the next
-real wake. Urgent and `must_read` messages never go through it, and any failure
-(no key, timeout, bad reply) wakes the session. Each decision is appended to
+real wake. Urgent and `must_read` messages, and any of kind `ask`, `decision` or
+`conflict`, never go through it, and any failure (no key, timeout, bad reply)
+wakes the session. Each decision is appended to
 `triage.jsonl` in the state dir (`~/.cache/mcp-dispatch` by default) as ids and
 verdicts only, so misclassifications can be audited. Any OpenAI-compatible
 endpoint works, as does the Anthropic Messages API: a model id starting with

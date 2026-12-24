@@ -16,6 +16,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WAIT = REPO_ROOT / "bin" / "dispatch-wait"
 
@@ -493,6 +495,21 @@ def test_triage_urgent_and_must_read_bypass_it(tmp_path):
         _write_msg(dispatch_dir, "alice", to="alice", content="must", mid="u2", must_read=True)
         out = _triage_wait(tmp_path, dispatch_dir, state_dir, _triage_cfg(tmp_path, fake.url), "--max-lifetime", "3").communicate(timeout=6)[0]
         assert "u2" in out and not fake.calls
+    finally:
+        holder.close()
+        fake.close()
+
+
+@pytest.mark.parametrize("kind", ["ask", "decision", "conflict"])
+def test_triage_kinds_that_need_an_answer_bypass_it(tmp_path, kind):
+    dispatch_dir, state_dir = _dirs(tmp_path)
+    holder = _hold_presence(dispatch_dir)
+    fake = _FakeTriage(act=())
+    try:
+        _write_msg(dispatch_dir, "alice", to="alice", content="ready to merge", mid="k1", kind=kind)
+        cfg = _triage_cfg(tmp_path, fake.url)
+        out = _triage_wait(tmp_path, dispatch_dir, state_dir, cfg).communicate(timeout=6)[0]
+        assert "k1" in out and not fake.calls
     finally:
         holder.close()
         fake.close()

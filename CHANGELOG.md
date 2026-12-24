@@ -12,9 +12,9 @@ truth for versions.
   `dispatch-wait` asks a small OpenAI-compatible model whether any due message
   needs action now. If none does it keeps waiting without acking or marking
   anything; those messages ride along on the next wake and are not triaged
-  again. Urgent and `must_read` mail wakes without triage, and any error,
-  timeout or missing key wakes too. The reply is schema-enforced structured
-  output, and each decision (ids, verdicts, latency, tokens, cost when the
+  again. Urgent and `must_read` mail, and mail of kind `ask`, `decision` or
+  `conflict`, wakes without triage, and any error, timeout or
+  missing key wakes too. The reply is schema-enforced structured output, and each decision (ids, verdicts, latency, tokens, cost when the
   endpoint reports it) is appended to `triage.jsonl` in the state dir. Off by
   default.
 - **`read_within` lets a message say when it should be read.** `dispatch` takes
