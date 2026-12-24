@@ -230,6 +230,38 @@ def test_dm_crosses_hosts(hosts):
     assert got[0]["_via"] == "git"
 
 
+def test_dm_to_a_nick_reaches_the_live_session(hosts):
+    """Mail for `bob` from another host must reach (and wake) the live `bob-<pid>`."""
+    _live_presence(hosts.holds, hosts.dir_b, "bob-4242")
+
+    _send(hosts.dir_a, "alice", "bob", "are you there?")
+    hosts.a.tick()
+    hosts.b.tick()
+
+    got = _inbox_files(hosts.dir_b, "bob-4242")
+    assert [(m["content"], m["to"]) for m in got] == [("are you there?", "bob-4242")]
+    assert _inbox_files(hosts.dir_b, "bob") == []
+
+
+def test_dm_to_an_offline_nick_waits_for_it(hosts):
+    _send(hosts.dir_a, "alice", "bob", "for later")
+    hosts.a.tick()
+    hosts.b.tick()
+
+    assert [m["content"] for m in _inbox_files(hosts.dir_b, "bob")] == ["for later"]
+
+
+def test_dm_to_another_hosts_session_is_not_taken_by_a_namesake(hosts):
+    """`docs-99` runs elsewhere; this host's own live `docs-<pid>` must not get its mail."""
+    _live_presence(hosts.holds, hosts.dir_b, "docs-4242")
+
+    _local_dm(hosts.dir_a, "alice", "docs-99", "for the other machine")
+    hosts.a.tick()
+    hosts.b.tick()
+
+    assert _inbox_files(hosts.dir_b, "docs-4242") == []
+
+
 def test_no_echo_on_origin_host(hosts):
     _local_dm(hosts.dir_a, "alice", "bob", "hi")
     hosts.a.tick()

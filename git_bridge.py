@@ -309,14 +309,29 @@ class GitBridge:
         if env.chan:
             subs = dispatch_fs.channel_subscribers(self.dispatch_dir, env.chan)
             return [s for s in subs if s != env.from_]
-        if env.to and env.to != env.from_:
-            return [env.to]
-        return []
+        to = env.to
+        if not to or to == env.from_:
+            return []
+        # Every host sees every DM, so resolve only names this host can answer for:
+        # a nick, or a session that ran here. Writing a nick's mail to the folder of
+        # that name leaves it unread until the *next* session starts, while the live
+        # `<nick>-<pid>` never wakes. Another host's session id must stay as typed,
+        # or a same-named session here would take its mail.
+        ours = dispatch_fs.durable_nick(to) == to or to in self._local_ids()
+        if ours:
+            return [
+                r for r in dispatch_fs.resolve_recipients(self.dispatch_dir, to) if r != env.from_
+            ]
+        return [to]
 
     def _materialize(self, rcpt: str, env: Envelope) -> None:
         inbox = self.dispatch_dir / rcpt
         inbox.mkdir(parents=True, exist_ok=True)
         msg = dispatch_fs.envelope_to_msg(env)
+        if env.to:
+            # As in dispatch_fs's local delivery: a "direct" watch wakes only on its
+            # own id, so a copy still carrying the nick would land and not wake it.
+            msg["to"] = rcpt
         raw_from = str(msg.get("from", ""))
         sender = raw_from if ID_RE.match(raw_from) else "unknown"
         dispatch_fs.atomic_write(inbox / dispatch_fs.message_filename(sender), msg)
