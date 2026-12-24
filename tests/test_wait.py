@@ -648,7 +648,7 @@ def test_fyi_kind_never_wakes_but_urgent_and_must_read_fyi_do(tmp_path):
         _write_msg(dispatch_dir, "alice", to="alice", content="note", mid="f1", kind="fyi")
         cfg = tmp_path / "none.toml"
         cfg.write_text("")
-        env = dict(MCP_DISPATCH_CONFIG=str(cfg), MCP_DISPATCH_NOTIFY_ON="direct")
+        env = {"MCP_DISPATCH_CONFIG": str(cfg), "MCP_DISPATCH_NOTIFY_ON": "direct"}
         out = _launch(dispatch_dir, state_dir, "--max-lifetime", "1.5", **env).communicate(timeout=6)[0]
         assert "f1" not in out and "within" in out
         _write_msg(dispatch_dir, "alice", to="alice", content="must", mid="f2", kind="fyi", must_read=True)
