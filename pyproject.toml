@@ -22,6 +22,9 @@ target-version = "py311"
 # pyflakes, pycodestyle, isort, pyupgrade, bugbear, flake8-comprehensions
 select = ["E", "F", "I", "UP", "B", "C4"]
 
+[tool.ruff.lint.per-file-ignores]
+"tests/test_wait.py" = ["E501"]  # one-line message fixtures read better unwrapped
+
 [tool.mypy]
 python_version = "3.11"
 warn_unused_ignores = true

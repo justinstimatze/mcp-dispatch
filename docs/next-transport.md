@@ -21,13 +21,13 @@ Counted from the live bus, without reading message text: 12,854 messages from 39
 | Server killed with mail unsent | 1 kill: 60 of 60 arrived | 14 kills: 1,303 of 1,400 arrived | 13 kills: 1,400 of 1,400 arrived |
 | Two hosts race for one task, 50 times | one winner each time | not possible | one winner each time |
 
-- The git remote was a local directory, so its times leave out GitHub. The 8 s seen between franklin and rukh is the real figure.
+- The git remote was a local directory, so its times leave out GitHub. Between two real machines through GitHub, arrival took about 8 s.
 - The 50 ms is mostly the prototype's own scan interval. No Tailscale latency is included.
 - For git, "killed" means the remote became unreachable; the others got `SIGKILL`. Nothing arrived twice. Ergo's 97 missing messages all come from one kill, explained under (b).
 
 ## The options
 
-**(a) Git bus, channels fixed.** A post with no local subscriber was written to no inbox, and the bridge only scans inboxes. It now also goes to an outbox. The outage test exposed a second bug, also fixed: a push that failed was not retried until someone sent something else. Mail sits on both hosts and on GitHub, and neither host needs the other to be up. The costs are the delay, message text stored on GitHub, and CPU: the bridge on franklin averaged 3.2% of a core over its first 26 minutes.
+**(a) Git bus, channels fixed.** A post with no local subscriber was written to no inbox, and the bridge only scans inboxes. It now also goes to an outbox. The outage test exposed a second bug, also fixed: a push that failed was not retried until someone sent something else. Mail sits on both hosts and on GitHub, and neither host needs the other to be up. The costs are the delay, message text stored on GitHub, and CPU: the bridge on one always-on host averaged 3.2% of a core over its first 26 minutes.
 
 **(b) Ergo over Tailscale.** The hypothesis fails on four of the things that must survive.
 - *Offline delivery to a name:* Ergo stores a DM only for a registered account. A DM to a new name gets `401 No such nick`. We address new names all the time.
@@ -37,7 +37,7 @@ Counted from the live bus, without reading message text: 12,854 messages from 39
 
 The tested bridge put JSON lines in one `#bus` channel, with the line limit raised from 512 bytes to 64 KB. Ergo's real strength is one view of both hosts, and (a) now gives most of that: `dispatch-ircd` already reads the git lanes, and every channel post now reaches them.
 
-**(c) NATS JetStream.** The best server for this job. The server drops repeats by message id, each host has a durable cursor with explicit acks, a key-value `create` is an atomic claim, and each host can have its own credentials. The costs are a server on franklin, a port on the tailnet, credentials to look after and a Python dependency. While franklin is down nothing crosses, though mail waits on the sender's disk.
+**(c) NATS JetStream.** The best server for this job. The server drops repeats by message id, each host has a durable cursor with explicit acks, a key-value `create` is an atomic claim, and each host can have its own credentials. The costs are a server on one of the hosts, a port on the tailnet, credentials to look after and a Python dependency. While that host is down nothing crosses, though mail waits on the sender's disk.
 
 **(d) Adopting a project.**
 
